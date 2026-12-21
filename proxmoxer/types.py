@@ -10,7 +10,7 @@ from typing import Any, Literal, Protocol, TypedDict, runtime_checkable
 
 
 # Service types
-ServiceType = Literal["PVE", "PMG", "PBS"]
+ServiceType = Literal["PVE", "PMG", "PBS", "PDM"]
 BackendType = Literal["https", "ssh", "local"]
 AuthMethod = Literal["password", "token"]
 HttpMethod = Literal["GET", "POST", "PUT", "DELETE"]
@@ -211,7 +211,13 @@ class TaskStatus(TypedDict):
     starttime: int
 
 
-class UPIDInfo(TypedDict):
+class _PBSTaskInfo(TypedDict, total=False):
+    """Fields that only the UPIDs of Proxmox Backup Server have."""
+
+    task_id: int
+
+
+class UPIDInfo(_PBSTaskInfo):
     """Decoded UPID information."""
 
     node: str

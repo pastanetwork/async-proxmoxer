@@ -51,7 +51,7 @@ setup(
     packages=["proxmoxer", "proxmoxer.backends", "proxmoxer.tools", "proxmoxer.helpers"],
     python_requires=">=3.10",
     install_requires=[
-        "aiohttp>=3.9.0",
+        "aiohttp>=3.11.0",
         "aiofiles>=23.0.0",
         "asyncssh>=2.14.0",
     ],

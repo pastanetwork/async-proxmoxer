@@ -10,7 +10,8 @@ import asyncio
 import functools
 import logging
 import random
-from typing import Any, Callable, Type, TypeVar
+from collections.abc import Awaitable, Callable
+from typing import Any, Type, TypeVar
 
 from .exceptions import RetryExhaustedError, TimeoutError
 from .types import RetryConfig
@@ -235,6 +236,45 @@ def retry_async(
     return decorator
 
 
+async def retry_call(
+    func: Callable[[], Awaitable[T]],
+    *,
+    can_retry: Callable[[Exception], bool],
+    strategy: RetryStrategy | None = None,
+) -> T:
+    """
+    Await func(), retrying only the errors that can_retry() declares safe.
+
+    Unlike retry_async, the decision is made per error: a caller can refuse to
+    replay a write that may already have been applied by the server.
+
+    Args:
+        func: Coroutine function without arguments
+        can_retry: Tells whether replaying the call after this error is safe
+        strategy: Number of attempts and delays (defaults to DEFAULT_STRATEGY)
+
+    Returns:
+        The result of func()
+    """
+    strategy = strategy or DEFAULT_STRATEGY
+    attempt = 1
+
+    while True:
+        try:
+            return await func()
+        except Exception as e:
+            if not can_retry(e) or not strategy.should_retry(e, attempt):
+                raise
+            delay = strategy.get_delay(attempt)
+            logger.warning(
+                f"Attempt {attempt}/{strategy.max_attempts} failed, "
+                f"retrying in {delay:.2f}s: {type(e).__name__}: {e}"
+            )
+
+        await asyncio.sleep(delay)
+        attempt += 1
+
+
 class RetryContext:
     """
     Context manager for retry logic with manual control.
@@ -363,6 +403,7 @@ CONSERVATIVE_STRATEGY = RetryStrategy(
 __all__ = [
     "RetryStrategy",
     "retry_async",
+    "retry_call",
     "RetryContext",
     "DEFAULT_STRATEGY",
     "AGGRESSIVE_STRATEGY",

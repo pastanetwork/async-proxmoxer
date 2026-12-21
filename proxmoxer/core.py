@@ -12,15 +12,18 @@ __copyright__ = "(c) Oleg Butovich 2013-2024"
 __license__ = "MIT"
 
 import importlib
+import io
 import logging
 import posixpath
+from enum import Enum
 from http import client as httplib
-from typing import Any, Literal
+from typing import Any
 from urllib import parse as urlparse
 
 from .exceptions import (
     ConfigurationError,
     ResourceException as NewResourceException,
+    ValidationError,
 )
 from .serializers import ErrorSerializer
 from .types import PathSegment, RequestParams, ResponseData, ServiceType
@@ -55,7 +58,63 @@ SERVICES = {
         "default_port": 8007,
         "token_separator": ":",
     },
+    "PDM": {
+        "supported_backends": ["https"],
+        "supported_https_auths": ["password", "token"],
+        "default_port": 8443,
+        "token_separator": ":",
+    },
 }
+
+
+def _safe_segments(value: Any) -> list[str]:
+    """
+    Split a path value on "/" and make each part safe to append to a URL.
+
+    "?" and "#" are encoded, so they cannot start a query string or a fragment.
+    "." and ".." are refused, even encoded: they would reach another resource than
+    the one written in the code when a segment comes from user input.
+    """
+    if isinstance(value, bytes):
+        value = value.decode("utf-8")
+    value = str(value)
+
+    if any(part in (".", "..") for part in urlparse.unquote(value).split("/")):
+        raise ValidationError(f"Path segment not allowed: {value!r}", field="path", value=value)
+
+    return value.replace("?", "%3F").replace("#", "%23").split("/")
+
+
+def as_file(value: Any) -> io.IOBase | None:
+    """
+    Get the file object that a value holds.
+
+    Args:
+        value: File object, or a temporary file, which only wraps one
+
+    Returns:
+        File object, or None if the value is not a file
+    """
+    file_obj = value if isinstance(value, io.IOBase) else getattr(value, "file", None)
+    return file_obj if isinstance(file_obj, io.IOBase) else None
+
+
+def _api_value(value: Any) -> Any:
+    """Convert a Python value to what the Proxmox API expects."""
+    if isinstance(value, Enum):
+        value = value.value
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, bytes):
+        return value.decode("utf-8")
+    if isinstance(value, (list, tuple)) and not any(as_file(v) for v in value):
+        return [_api_value(v) for v in value]
+    return value
+
+
+def _api_values(values: RequestParams | None) -> RequestParams:
+    """Convert parameters, without the None values (pvesh doesn't handle them well)."""
+    return {k: _api_value(v) for k, v in (values or {}).items() if v is not None}
 
 
 class ProxmoxResource:
@@ -105,7 +164,7 @@ class ProxmoxResource:
 
         return ProxmoxResource(**kwargs)
 
-    def url_join(self, base: str, *args: PathSegment) -> Literal[b""]:
+    def url_join(self, base: str, *args: PathSegment) -> str:
         """
         Join URL path segments.
 
@@ -115,10 +174,13 @@ class ProxmoxResource:
 
         Returns:
             Joined URL
+
+        Raises:
+            ValidationError: If a segment contains "." or ".."
         """
         scheme, netloc, path, query, fragment = urlparse.urlsplit(base)
         path = path if len(path) else "/"
-        path = posixpath.join(path, *[str(x) for x in args])
+        path = posixpath.join(path, *[s for x in args for s in _safe_segments(x)])
         return urlparse.urlunsplit([scheme, netloc, path, query, fragment])
 
     def __call__(
@@ -141,14 +203,11 @@ class ProxmoxResource:
         if resource_id in (None, ""):
             return self
 
-        if isinstance(resource_id, (bytes, str)):
-            resource_id = resource_id.split("/")
-        elif not isinstance(resource_id, (tuple, list)):
-            resource_id = [str(resource_id)]
+        if not isinstance(resource_id, (tuple, list)):
+            resource_id = [resource_id]
 
         kwargs = self._store.copy()
-        if resource_id is not None:
-            kwargs["base_url"] = self.url_join(self._store["base_url"], *resource_id)
+        kwargs["base_url"] = self.url_join(self._store["base_url"], *resource_id)
 
         return ProxmoxResource(**kwargs)
 
@@ -170,50 +229,34 @@ class ProxmoxResource:
             Deserialized response data
 
         Raises:
-            NewResourceException: If request fails (status >= 400)
+            ResourceException: If the request fails (status other than 2xx)
         """
         url = self._store["base_url"]
+        data = _api_values(data)
+        params = _api_values(params)
 
-        if data:
-            logger.info(f"{method} {url} {data}")
-        else:
-            logger.info(f"{method} {url}")
+        # Names only: the values can be passwords, tokens or keys
+        logger.info(f"{method} {url}{' ' + ', '.join(data) if data else ''}")
 
-        # Remove None values (pvesh doesn't handle them well)
-        if params:
-            params = {k: v for k, v in params.items() if v is not None}
-
-        if data:
-            data = {k: v for k, v in data.items() if v is not None}
-
-        # Make async request
         resp = await self._store["session"].request(method, url, data=data, params=params)
 
-        logger.debug(f"Status code: {resp.status_code}, output: {resp.content!r}")
+        # Not the content: a response can hold a ticket or a new token
+        logger.debug(f"Status code: {resp.status_code}, {len(resp.content or b'')} bytes")
 
-        # Handle errors
-        if resp.status_code >= 400:
-            error_serializer = ErrorSerializer()
-
-            if hasattr(resp, "reason"):
-                raise NewResourceException(
-                    f"{httplib.responses.get(resp.status_code, ANYEVENT_HTTP_STATUS_CODES.get(resp.status_code))}: {resp.reason}",
-                    status_code=resp.status_code,
-                    content=resp.reason,
-                    errors=error_serializer.loads(resp),
-                )
-            else:
-                raise NewResourceException(
-                    f"{httplib.responses.get(resp.status_code, ANYEVENT_HTTP_STATUS_CODES.get(resp.status_code))}: {resp.text}",
-                    status_code=resp.status_code,
-                    content=resp.text,
-                )
-
-        # Success response
-        elif 200 <= resp.status_code <= 299:
+        if 200 <= resp.status_code <= 299:
             return self._store["serializer"].loads(resp)
 
-        return None
+        status = httplib.responses.get(
+            resp.status_code, ANYEVENT_HTTP_STATUS_CODES.get(resp.status_code)
+        )
+        reason = getattr(resp, "reason", None) or resp.text
+        raise NewResourceException(
+            f"{status}: {reason}",
+            status_code=resp.status_code,
+            content=reason,
+            errors=ErrorSerializer().loads(resp),
+            exit_code=getattr(resp, "exit_code", None),
+        )
 
     async def get(
         self,
@@ -322,10 +365,10 @@ class ProxmoxAPI(ProxmoxResource):
     """
     Async Proxmox API client.
 
-    Main entry point for interacting with Proxmox services (PVE, PMG, PBS).
+    Main entry point for interacting with Proxmox services (PVE, PMG, PBS, PDM).
 
     Example:
-        async with ProxmoxAPI.create(
+        async with await ProxmoxAPI.create(
             host="proxmox.example.com",
             user="root@pam",
             password="secret",
@@ -374,7 +417,7 @@ class ProxmoxAPI(ProxmoxResource):
         Args:
             host: Proxmox server hostname/IP
             backend: Backend type (https, ssh, local)
-            service: Service type (PVE, PMG, PBS)
+            service: Service type (PVE, PMG, PBS, PDM)
             **kwargs: Backend-specific configuration
 
         Returns:
@@ -430,7 +473,11 @@ class ProxmoxAPI(ProxmoxResource):
 
         # Initialize backend if needed
         if hasattr(backend_instance, "initialize"):
-            await backend_instance.initialize()
+            try:
+                await backend_instance.initialize()
+            except BaseException:
+                await backend_instance.close()
+                raise
 
         return cls(
             backend=backend_instance,

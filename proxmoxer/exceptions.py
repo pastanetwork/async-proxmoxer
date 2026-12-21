@@ -67,6 +67,7 @@ class ResourceException(ProxmoxError):
         status_code: Optional[int] = None,
         content: Optional[str] = None,
         errors: Optional[Any] = None,
+        exit_code: Optional[int] = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -77,12 +78,14 @@ class ResourceException(ProxmoxError):
             status_code: HTTP status code (if applicable)
             content: Response content
             errors: Structured error data from API
+            exit_code: Exit code of the command (ssh and local backends)
             **kwargs: Additional context
         """
         context = {
             "status_code": status_code,
             "content": content,
             "errors": errors,
+            "exit_code": exit_code,
             **kwargs,
         }
         # Remove None values
@@ -92,6 +95,7 @@ class ResourceException(ProxmoxError):
         self.status_code = status_code
         self.content = content
         self.errors = errors
+        self.exit_code = exit_code
 
 
 class AuthenticationError(ProxmoxError):
