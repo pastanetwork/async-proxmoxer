@@ -18,6 +18,8 @@ from .fake_proxmox import DROP, FakeProxmox, error
 # Characters of a real ticket, that a cookie jar would put between quotes
 TICKET = "PVE:root@pam:65A1B2C3::ab/cd+ef=="
 TOKENS = {"ticket": TICKET, "CSRFPreventionToken": "csrf"}
+# Answer to the password of a user with two factors
+CHALLENGE = {"ticket": "PVE:!tfa!abc", "CSRFPreventionToken": "x", "NeedTFA": 1}
 
 
 def parse_multipart(request):
@@ -136,7 +138,7 @@ class TestPasswordAuth:
     @pytest.mark.parametrize(
         "challenge",
         [
-            {"ticket": "PVE:!tfa!abc", "CSRFPreventionToken": "x", "NeedTFA": 1},
+            CHALLENGE,
             {"ticket": "PVE:!tfa!abc", "CSRFPreventionToken": "x"},
         ],
     )
@@ -152,27 +154,28 @@ class TestPasswordAuth:
         assert await api.get_tokens() == (TICKET, "csrf")
 
     async def test_two_factors_type(self, server, connect):
-        challenge = {"ticket": "PVE:!tfa!abc", "CSRFPreventionToken": "x", "NeedTFA": 1}
-        server.on("POST", "/access/ticket", challenge, TOKENS)
+        server.on("POST", "/access/ticket", CHALLENGE, TOKENS)
         await connect(user="root@pam", password="secret", otp="abc", otptype="recovery")
 
         assert server.logins[1]["password"] == "recovery:abc"
 
     async def test_two_factors_missing(self, server, connect):
-        challenge = {"ticket": "PVE:!tfa!abc", "CSRFPreventionToken": "x", "NeedTFA": 1}
-        server.on("POST", "/access/ticket", challenge)
+        server.on("POST", "/access/ticket", CHALLENGE)
 
         with pytest.raises(AuthenticationError, match="missing Two Factor"):
             await connect(user="root@pam", password="secret")
 
-    async def test_ticket_in_a_cookie(self, server, connect):
+    @pytest.mark.parametrize("challenges", [[], [CHALLENGE]])
+    async def test_ticket_in_a_cookie(self, server, connect, challenges):
+        """As Proxmox Datacenter Manager does, with or without two factors."""
         answer = web.json_response({"data": {"username": "u", "CSRFPreventionToken": "csrf"}})
         answer.set_cookie("__Host-PDMAuthCookie", "PDM:root@pam:123")
-        server.on("POST", "/access/ticket", answer)
+        server.on("POST", "/access/ticket", *challenges, answer)
 
-        api = await connect(user="root@pam", password="secret", service="PDM")
+        api = await connect(user="root@pam", password="secret", otp="123456", service="PDM")
         await api.version.get()
 
+        assert len(server.logins) == len(challenges) + 1
         assert server.received()[0].headers["Cookie"] == "PDMAuthCookie=PDM:root@pam:123"
 
 
@@ -194,15 +197,20 @@ class TestTLS:
     async def test_client_certificate(self, certificate, connect, server):
         strict = FakeProxmox(certificate)
         await strict.start(require_client_cert=True)
-        strict.on("POST", "/access/ticket", TOKENS)
-        options = {"user": "root@pam", "password": "secret", "verify_ssl": str(certificate)}
+        options = {
+            "user": "root@pam",
+            "password": "secret",
+            "otp": "123456",
+            "verify_ssl": str(certificate),
+        }
 
         try:
             for cert in (str(certificate), (str(certificate), str(certificate))):
+                strict.on("POST", "/access/ticket", CHALLENGE, TOKENS)
                 api = await ProxmoxAPI.create(f"127.0.0.1:{strict.port}", cert=cert, **options)
                 await api.version.get()
                 await api.close()
-            assert len(strict.received()) == 2
+            assert (len(strict.logins), len(strict.received())) == (4, 2)
 
             with pytest.raises(aiohttp.ClientError):
                 await ProxmoxAPI.create(f"127.0.0.1:{strict.port}", **options)
@@ -227,16 +235,20 @@ class TestTLS:
 
         proxy = await asyncio.start_server(handle, "127.0.0.1", 0)
         url = f"http://127.0.0.1:{proxy.sockets[0].getsockname()[1]}"
-        server.on("POST", "/access/ticket", TOKENS)
+        server.on("POST", "/access/ticket", CHALLENGE, TOKENS)
 
         api = await connect(
-            user="root@pam", password="secret", proxies={"https": url} if as_dict else url
+            user="root@pam",
+            password="secret",
+            otp="123456",
+            proxies={"https": url} if as_dict else url,
         )
         await api.version.get()
         await api.close()
         proxy.close()
 
-        assert tunnels == [f"CONNECT 127.0.0.1:{server.port} HTTP/1.1"] * 2
+        # Two logins and a request
+        assert tunnels == [f"CONNECT 127.0.0.1:{server.port} HTTP/1.1"] * 3
 
 
 class FlakyConnector(aiohttp.TCPConnector):
