@@ -44,6 +44,7 @@ from .helpers import (
     FirewallRuleAction,
     FirewallRuleType,
 )
+from .pve import PVE
 
 # Retry utilities
 from .retry import RetryContext, RetryStrategy, retry_async
@@ -54,6 +55,7 @@ from .serializers import HAS_ORJSON, JsonSerializer
 __all__ = [
     # Main API
     "ProxmoxAPI",
+    "PVE",
     "ProxmoxResource",
     "SERVICES",
     # Exceptions

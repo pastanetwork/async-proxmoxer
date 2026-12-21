@@ -9,7 +9,7 @@ Everything can be called without a helper: `proxmox.nodes(node).qemu(vmid).confi
 - **Operations used by a helper:** 333 (47%)
 - **Methods of the helpers:** 364
 - **Methods that send a request the API does not accept:** 0
-- **Methods that cannot read the answer of the API:** 2
+- **Methods that cannot read the answer of the API:** 0
 
 ## Helpers
 

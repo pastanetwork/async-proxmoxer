@@ -161,6 +161,9 @@ class ProxmoxResource:
         if item.startswith("_"):
             raise AttributeError(item)
 
+        # Names that Python cannot write, see PVE
+        item = self._store.get("segments", {}).get(item, item)
+
         kwargs = self._store.copy()
         kwargs["base_url"] = self.url_join(self._store["base_url"], item)
 
@@ -213,6 +216,11 @@ class ProxmoxResource:
 
         return ProxmoxResource(**kwargs)
 
+    def _rename(self, params: RequestParams | None) -> RequestParams | None:
+        """Give their name in the API to the parameters that Python cannot write, see PVE."""
+        names = self._store.get("parameters")
+        return {names.get(k, k): v for k, v in params.items()} if names and params else params
+
     async def _request(
         self,
         method: str,
@@ -234,8 +242,8 @@ class ProxmoxResource:
             ResourceException: If the request fails (status other than 2xx)
         """
         url = self._store["base_url"]
-        data = _api_values(data)
-        params = _api_values(params)
+        data = _api_values(self._rename(data))
+        params = _api_values(self._rename(params))
 
         # Names only: the values can be passwords, tokens or keys
         logger.info(f"{method} {url}{' ' + ', '.join(data) if data else ''}")

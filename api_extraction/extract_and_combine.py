@@ -8,6 +8,8 @@ writes next to this script:
 - proxmox_api_complete.json: OpenAPI 3.0 specification
 - API_COVERAGE_ANALYSIS.md: which part of the API the helpers cover
 
+and in proxmoxer, for the class PVE: pve.pyi and _pve_names.py.
+
 Usage, from the root of the repository:
     python api_extraction/extract_and_combine.py                 # latest version
     python api_extraction/extract_and_combine.py apidoc.js 9.3.1  # local copy
@@ -150,10 +152,15 @@ def convert_schema(schema: dict[str, Any]) -> dict[str, Any]:
     if "oneOf" in schema and "type" not in schema and "properties" not in schema:
         schema = {**schema["oneOf"][0], **{k: v for k, v in schema.items() if k != "oneOf"}}
 
-    result = {k: schema[k] for k in SCHEMA_KEYWORDS if k in schema}
+    result = {k: schema[k] for k in SCHEMA_KEYWORDS if schema.get(k) is not None}
 
+    if isinstance(result.get("format"), dict):
+        # Description of a string like "virtio,bridge=vmbr0", that OpenAPI has no word for
+        del result["format"]
     if schema.get("type") in SCHEMA_TYPES:
         result["type"] = schema["type"]
+    elif schema.get("type") == "null":
+        result["nullable"] = True
     if isinstance(schema.get("items"), dict):
         result["items"] = convert_schema(schema["items"])
     elif result.get("type") == "array":
@@ -346,15 +353,19 @@ def get_source(args: list[str]) -> tuple[str, str]:
 
 
 def main() -> None:
-    """Convert the API and write the coverage report."""
+    """Convert the API, then write the types of proxmoxer.PVE and the coverage report."""
     source, version = get_source(sys.argv[1:])
     spec = convert_api(parse_apidoc(source), version)
     SPEC_PATH.write_text(json.dumps(spec, indent=1) + "\n", encoding="utf-8", newline="\n")
     statistics = spec["x-statistics"]
     print(f"{SPEC_PATH.name}: Proxmox VE {version}, {statistics['total_endpoints']} operations")
 
-    # Imported here: needs proxmoxer, which the conversion does not
     sys.path.insert(0, str(OUTPUT_DIR.parent))
+    from api_extraction.create_stub import write_files
+
+    write_files(spec)
+
+    # After the files above: it imports proxmoxer, which needs them
     from api_extraction.conformity import create_report
 
     REPORT_PATH.write_text(create_report(spec), encoding="utf-8", newline="\n")
