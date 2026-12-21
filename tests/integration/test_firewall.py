@@ -1,6 +1,7 @@
 """Firewall helpers: rules, options, aliases, IP sets and security groups."""
 
 import pytest
+import pytest_asyncio
 
 from proxmoxer import ResourceException
 from proxmoxer.helpers import (
@@ -16,7 +17,7 @@ pytestmark = pytest.mark.integration
 CIDRS = ["192.0.2.0/24", "198.51.100.7", "2001:db8::/64", "2001:db8:1::5"]
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(loop_scope="session")
 async def vm_firewall(api, vm):
     """Firewall of the test VM, left without rules and disabled."""
     firewall = FirewallManager(api, vm.node, vm.vmid)
@@ -27,7 +28,7 @@ async def vm_firewall(api, vm):
 
 
 @pytest.fixture(params=["vm", "cluster"])
-async def objects(request, api, vm):
+def objects(request, api, vm):
     """Firewall that holds aliases and IP sets: the one of the VM, or the cluster's."""
     if request.param == "vm":
         return FirewallManager(api, vm.node, vm.vmid)

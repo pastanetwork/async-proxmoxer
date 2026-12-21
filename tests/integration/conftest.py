@@ -10,6 +10,7 @@ run them against a throwaway Proxmox, such as the container of the CI.
 
 PROXMOX_TEST_HOST can hold a port. The SSH tests also need PROXMOX_TEST_SSH_KEY, a private
 key that root accepts, and can take PROXMOX_TEST_SSH_PORT and PROXMOX_TEST_SSH_KNOWN_HOSTS.
+The tests of the local backend only run on the Proxmox host, with PROXMOX_TEST_LOCAL=1.
 """
 
 import asyncio
@@ -21,8 +22,11 @@ import struct
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
+import pytest_asyncio
+from pytest_asyncio import is_async_test
 
 from proxmoxer import ProxmoxAPI, ResourceException
 from proxmoxer.tools import Tasks
@@ -32,16 +36,6 @@ PASSWORD = os.environ.get("PROXMOX_TEST_PASSWORD", "")
 
 # Virtual machine created for the tests, never started
 VMID = 9900
-
-
-async def close_soon():
-    """
-    Let the TLS connections of a closed session finish closing before the loop ends.
-
-    aiohttp advises this pause before asyncio.run returns: without it, Windows reports
-    the sockets as never closed.
-    """
-    await asyncio.sleep(0.25)
 
 
 @dataclass
@@ -70,13 +64,26 @@ def totp(secret: str) -> str:
     return f"{value % 1_000_000:06d}"
 
 
+def pytest_collection_modifyitems(items):
+    """
+    Run these tests in one event loop.
+
+    Closing the loop after each test can cut off a TLS connection that is still closing:
+    Windows then reports its socket as never closed.
+    """
+    marker = pytest.mark.asyncio(loop_scope="session")
+    for item in items:
+        if is_async_test(item) and Path(__file__).parent in item.path.parents:
+            item.add_marker(marker, append=False)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _real_proxmox():
     if not HOST:
         pytest.skip("PROXMOX_TEST_HOST is not set")
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(loop_scope="session")
 async def api():
     """ProxmoxAPI connected with the password of root@pam."""
     async with await connect() as connected:
@@ -89,31 +96,25 @@ def name():
     return f"ci{uuid.uuid4().hex[:8]}"
 
 
-@pytest.fixture(scope="session")
-def vm(_real_proxmox):
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def vm(_real_proxmox):
     """Virtual machine created once for all the tests, and deleted after them."""
+    async with await connect() as api:
+        node = (await api.nodes.get())[0]["node"]
+        try:
+            await api.nodes(node).qemu(VMID).config.get()
+        except ResourceException:
+            pass
+        else:
+            # Never delete a machine that the tests did not create
+            pytest.fail(f"VM {VMID} already exists on {node}")
+        upid = await api.nodes(node).qemu.post(vmid=VMID, name="ci", memory=512)
+        await Tasks.wait_for_task(api, upid, timeout=120)
 
-    async def create():
-        async with await connect() as api:
-            node = (await api.nodes.get())[0]["node"]
-            try:
-                await api.nodes(node).qemu(VMID).config.get()
-            except ResourceException:
-                pass
-            else:
-                # Never delete a machine that the tests did not create
-                pytest.fail(f"VM {VMID} already exists on {node}")
-            upid = await api.nodes(node).qemu.post(vmid=VMID, name="ci", memory=512)
-            await Tasks.wait_for_task(api, upid, timeout=120)
-        await close_soon()
-        return TestVM(node, VMID, upid)
+    yield TestVM(node, VMID, upid)
 
-    async def delete(created):
-        async with await connect() as api:
-            upid = await api.nodes(created.node).qemu(created.vmid).delete()
-            await Tasks.wait_for_task(api, upid, timeout=120)
-        await close_soon()
-
-    created = asyncio.run(create())
-    yield created
-    asyncio.run(delete(created))
+    async with await connect() as api:
+        upid = await api.nodes(node).qemu(VMID).delete()
+        await Tasks.wait_for_task(api, upid, timeout=120)
+    # Let the last connections close before the loop ends
+    await asyncio.sleep(0.25)

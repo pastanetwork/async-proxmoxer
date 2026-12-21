@@ -7,7 +7,7 @@
 
 **Additions**
 
-* Tests against a real Proxmox VE 9.3 (`tests/integration`), run by the CI in a container
+* Tests against a real Proxmox VE 9.3 (`tests/integration`), run by the CI in a container: the logins, every read method of the helpers, the firewall, notifications, users and permissions, pools, storages, uploads, and the SSH and local backends
 
 ## 3.2.0 (2026-12-21)
 

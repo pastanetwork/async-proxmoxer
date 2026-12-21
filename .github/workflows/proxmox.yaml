@@ -75,7 +75,22 @@ jobs:
           exit 1
 
       - name: Run the tests
-        run: pytest tests/integration --no-cov
+        run: pytest tests/integration --no-cov -rs
+
+      - name: Run the tests of the local backend on the Proxmox host
+        run: |
+          # The host has Python but no pip: its packages are fetched here
+          version=$(docker exec pve python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+          pip install --target "$RUNNER_TEMP/site" --python-version "$version" --implementation cp \
+            --only-binary=:all: --platform manylinux2014_x86_64 --platform manylinux_2_28_x86_64 \
+            --platform manylinux_2_34_x86_64 \
+            "aiohttp>=3.11.0" "aiofiles>=23.0.0" "asyncssh>=2.14.0" "pytest>=8.0" "pytest-asyncio>=0.23.0"
+          docker exec pve mkdir -p /opt/ci/src
+          docker cp "$RUNNER_TEMP/site" pve:/opt/ci/site
+          for path in proxmoxer tests pytest.ini; do docker cp "$path" "pve:/opt/ci/src/$path"; done
+          docker exec -w /opt/ci/src -e PYTHONPATH=/opt/ci/site:/opt/ci/src -e PROXMOX_TEST_LOCAL=1 \
+            -e PROXMOX_TEST_HOST=127.0.0.1 -e PROXMOX_TEST_PASSWORD pve \
+            python3 -m pytest tests/integration/test_backends.py -k local -o addopts= -p no:cacheprovider -v
 
       - name: Logs of the container
         if: failure()
