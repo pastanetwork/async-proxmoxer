@@ -5,6 +5,7 @@ Uses the standard library json module only. orjson was dropped because of
 unpatched memory-safety and key-confusion vulnerabilities (CVE-2026-111182,
 CVE-2026-111186, CVE-2026-111189, CVE-2026-120506).
 """
+
 from __future__ import annotations
 
 import json

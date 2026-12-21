@@ -5,21 +5,22 @@ This file demonstrates how to use all the high-level helpers for managing
 Proxmox VE infrastructure, including access control, cluster operations,
 VMs, storage, and more.
 """
+
 import asyncio
 
 from proxmoxer import ProxmoxAPI
 from proxmoxer.helpers import (
     AccessManager,
+    BackupCompression,
+    BackupMode,
     ClusterManager,
+    ContentType,
+    HAState,
     NodeManager,
     PoolManager,
     StorageManager,
-    VMType,
-    HAState,
-    BackupMode,
-    BackupCompression,
     StorageType,
-    ContentType,
+    VMType,
 )
 
 
@@ -562,6 +563,7 @@ async def main():
     except Exception as e:
         print(f"\nError: {e}")
         import traceback
+
         traceback.print_exc()
 
 

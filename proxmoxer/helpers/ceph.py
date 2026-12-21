@@ -4,14 +4,15 @@ Ceph storage helpers for Proxmoxer.
 Provides high-level async API for managing Ceph storage on Proxmox nodes,
 including OSDs, monitors, managers, MDS, pools, and CephFS.
 """
+
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
 from typing import Any
 
-from ._utils import StrEnum
 from ..types import ResponseData
+from ._utils import StrEnum
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +120,9 @@ class CephMDS:
             addr=data.get("addr"),
             rank=data.get("rank"),
             state=data.get("state"),
-            standby_replay=bool(data.get("standby_replay", 0)) if data.get("standby_replay") is not None else None,
+            standby_replay=bool(data.get("standby_replay", 0))
+            if data.get("standby_replay") is not None
+            else None,
         )
 
 
@@ -739,9 +742,7 @@ class CephManager:
         return await self._ceph_api.crush.get()
 
     # Ceph Logs
-    async def get_log(
-        self, start: int = 0, limit: int = 50
-    ) -> list[dict[str, Any]]:
+    async def get_log(self, start: int = 0, limit: int = 50) -> list[dict[str, Any]]:
         """
         Get Ceph cluster log.
 

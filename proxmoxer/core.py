@@ -22,9 +22,9 @@ from urllib import parse as urlparse
 
 from .exceptions import (
     ConfigurationError,
-    ResourceException as NewResourceException,
     ValidationError,
 )
+from .exceptions import ResourceException as NewResourceException
 from .serializers import ErrorSerializer
 from .types import PathSegment, RequestParams, ResponseData, ServiceType
 
@@ -143,7 +143,7 @@ class ProxmoxResource:
         """Return string representation."""
         return f"ProxmoxResource ({self._store.get('base_url')})"
 
-    def __getattr__(self, item: str) -> "ProxmoxResource":
+    def __getattr__(self, item: str) -> ProxmoxResource:
         """
         Build resource path dynamically via attribute access.
 
@@ -186,7 +186,7 @@ class ProxmoxResource:
     def __call__(
         self,
         resource_id: PathSegment | list[PathSegment] | tuple[PathSegment, ...] | None = None,
-    ) -> "ProxmoxResource":
+    ) -> ProxmoxResource:
         """
         Extend resource path with ID(s).
 
@@ -410,7 +410,7 @@ class ProxmoxAPI(ProxmoxResource):
         backend: str = "https",
         service: ServiceType = "PVE",
         **kwargs: Any,
-    ) -> "ProxmoxAPI":
+    ) -> ProxmoxAPI:
         """
         Create and initialize ProxmoxAPI instance.
 
@@ -437,7 +437,7 @@ class ProxmoxAPI(ProxmoxResource):
         backend = backend.lower()
 
         # Validate service
-        if service not in SERVICES.keys():
+        if service not in SERVICES:
             raise ConfigurationError(
                 f"{service} service is not supported",
                 option="service",
@@ -466,9 +466,7 @@ class ProxmoxAPI(ProxmoxResource):
         kwargs["service"] = service
 
         # Load backend module
-        backend_module = importlib.import_module(
-            f".backends.{backend}", "proxmoxer"
-        )
+        backend_module = importlib.import_module(f".backends.{backend}", "proxmoxer")
         backend_instance = backend_module.Backend(**kwargs)
 
         # Initialize backend if needed
@@ -490,7 +488,7 @@ class ProxmoxAPI(ProxmoxResource):
         dest = getattr(self._backend, "target", self._store.get("base_url"))
         return f"ProxmoxAPI ({self._backend_name} backend for {dest})"
 
-    async def __aenter__(self) -> "ProxmoxAPI":
+    async def __aenter__(self) -> ProxmoxAPI:
         """Async context manager entry."""
         return self
 

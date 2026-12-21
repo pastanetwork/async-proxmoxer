@@ -4,28 +4,20 @@ Tests all 90+ methods of the NodeManager class.
 """
 
 import pytest
+
 from proxmoxer.helpers.nodes import (
-    NodeManager,
-    VMType,
-    VMStatus,
-    NodeStatus,
     VM,
-    Service,
-    NetworkInterface,
-    Certificate,
-    APTUpdate,
-    Subscription,
-    StorageContent,
-    Snapshot,
-    NodeVersion,
+    NodeManager,
+    NodeStatus,
     NodeTime,
-    DNSConfig,
+    NodeVersion,
+    QemuAgentExecResult,
     QemuAgentInfo,
     QemuAgentOSInfo,
-    QemuAgentFSInfo,
-    QemuAgentExecResult,
-    TermProxy,
-    VNCInfo,
+    Service,
+    Snapshot,
+    StorageContent,
+    VMType,
 )
 
 
@@ -36,6 +28,7 @@ def node_manager(mock_proxmox):
 
 
 # ==================== Node Status Tests ====================
+
 
 @pytest.mark.unit
 @pytest.mark.helpers
@@ -91,6 +84,7 @@ class TestNodeStatus:
 
 
 # ==================== VM Management Tests ====================
+
 
 @pytest.mark.unit
 @pytest.mark.helpers
@@ -201,6 +195,7 @@ class TestVMManagement:
 
 # ==================== VM Status Control Tests ====================
 
+
 @pytest.mark.unit
 @pytest.mark.helpers
 @pytest.mark.asyncio
@@ -266,6 +261,7 @@ class TestVMStatusControl:
 
 # ==================== VM Operations Tests ====================
 
+
 @pytest.mark.unit
 @pytest.mark.helpers
 @pytest.mark.asyncio
@@ -274,9 +270,7 @@ class TestVMOperations:
         """Test cloning VM."""
         node_manager._node_api.qemu(100).clone.post.return_value = "UPID:test"
 
-        result = await node_manager.clone_vm(
-            100, 200, VMType.QEMU, name="cloned-vm", full=True
-        )
+        result = await node_manager.clone_vm(100, 200, VMType.QEMU, name="cloned-vm", full=True)
 
         assert result == "UPID:test"
         call_args = node_manager._node_api.qemu(100).clone.post.call_args
@@ -303,15 +297,14 @@ class TestVMOperations:
 
 # ==================== Snapshot Tests ====================
 
+
 @pytest.mark.unit
 @pytest.mark.helpers
 @pytest.mark.asyncio
 class TestSnapshots:
     async def test_list_snapshots(self, node_manager):
         """Test listing snapshots."""
-        snap_data = [
-            {"name": "snap1", "snaptime": 1603912756, "description": "Test snapshot"}
-        ]
+        snap_data = [{"name": "snap1", "snaptime": 1603912756, "description": "Test snapshot"}]
         node_manager._node_api.qemu(100).snapshot.get.return_value = snap_data
 
         result = await node_manager.list_snapshots(100, VMType.QEMU)
@@ -348,6 +341,7 @@ class TestSnapshots:
 
 
 # ==================== QEMU Guest Agent Tests ====================
+
 
 @pytest.mark.unit
 @pytest.mark.helpers
@@ -408,6 +402,7 @@ class TestQemuAgent:
 
 # ==================== Storage Tests ====================
 
+
 @pytest.mark.unit
 @pytest.mark.helpers
 @pytest.mark.asyncio
@@ -449,7 +444,9 @@ class TestStorage:
 
     async def test_delete_storage_content(self, node_manager):
         """Test deleting storage content."""
-        node_manager._node_api.storage("local").content("local:iso/test.iso").delete.return_value = "UPID:test"
+        node_manager._node_api.storage("local").content(
+            "local:iso/test.iso"
+        ).delete.return_value = "UPID:test"
 
         result = await node_manager.delete_storage_content("local", "local:iso/test.iso")
 
@@ -457,6 +454,7 @@ class TestStorage:
 
 
 # ==================== Services Tests ====================
+
 
 @pytest.mark.unit
 @pytest.mark.helpers
@@ -507,6 +505,7 @@ class TestServices:
 
 
 # ==================== Tasks Tests ====================
+
 
 @pytest.mark.unit
 @pytest.mark.helpers
@@ -561,6 +560,7 @@ class TestTasks:
 
 # ==================== Backup Tests ====================
 
+
 @pytest.mark.unit
 @pytest.mark.helpers
 @pytest.mark.asyncio
@@ -570,11 +570,7 @@ class TestBackup:
         node_manager._node_api.vzdump.post.return_value = "UPID:test"
 
         result = await node_manager.backup_vm(
-            100,
-            "backup-storage",
-            mode="snapshot",
-            compress="zstd",
-            notes="Test backup"
+            100, "backup-storage", mode="snapshot", compress="zstd", notes="Test backup"
         )
 
         assert result == "UPID:test"

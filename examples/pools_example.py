@@ -4,7 +4,9 @@ PoolManager Example - Resource Pool Management
 This example demonstrates resource pool management for organizing
 VMs, containers, and storage.
 """
+
 import asyncio
+
 from proxmoxer import ProxmoxAPI
 from proxmoxer.helpers import PoolManager
 
@@ -125,11 +127,11 @@ async def main():
     print("\n[Organized Members]")
     members = await pool_mgr.get_pool_members("production")
     print(f"VMs: {len(members['vms'])}")
-    for vm in members['vms']:
+    for vm in members["vms"]:
         print(f"  - VM {vm.get('vmid', 'N/A')}: {vm.get('name', 'N/A')}")
 
     print(f"\nStorage: {len(members['storage'])}")
-    for storage in members['storage']:
+    for storage in members["storage"]:
         print(f"  - {storage.get('storage', 'N/A')}")
 
     # ========================================

@@ -33,6 +33,7 @@ pip install -e .
 import asyncio
 from proxmoxer import ProxmoxAPI
 
+
 async def main():
     async with await ProxmoxAPI.create(
         host="10.0.0.1",
@@ -48,6 +49,7 @@ async def main():
         vms = await proxmox.nodes("pve").qemu.get()
         for vm in vms:
             print(f"VM {vm['vmid']}: {vm['name']}")
+
 
 asyncio.run(main())
 ```

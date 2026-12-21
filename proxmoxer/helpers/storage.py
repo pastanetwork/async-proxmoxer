@@ -3,14 +3,15 @@ Storage management helpers for Proxmoxer.
 
 Provides high-level async API for managing Proxmox storage configuration.
 """
+
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
 from typing import Any
 
-from ._utils import StrEnum
 from ..types import ResponseData
+from ._utils import StrEnum
 
 logger = logging.getLogger(__name__)
 
@@ -203,9 +204,7 @@ class StorageManager:
             "export": export,
         }
         if content:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
@@ -257,9 +256,7 @@ class StorageManager:
         if domain:
             params["domain"] = domain
         if content:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
@@ -292,9 +289,7 @@ class StorageManager:
         """
         params = {"storage": storage, "type": "dir", "path": path}
         if content:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
@@ -325,9 +320,7 @@ class StorageManager:
         """
         params = {"storage": storage, "type": "lvm", "vgname": vgname}
         if content:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
@@ -361,9 +354,7 @@ class StorageManager:
             "thinpool": thinpool,
         }
         if content:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
@@ -392,9 +383,7 @@ class StorageManager:
         """
         params = {"storage": storage, "type": "zfspool", "pool": pool}
         if content:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
@@ -436,9 +425,7 @@ class StorageManager:
         if username:
             params["username"] = username
         if content:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
@@ -487,9 +474,7 @@ class StorageManager:
         if fingerprint:
             params["fingerprint"] = fingerprint
         if content:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
@@ -526,9 +511,7 @@ class StorageManager:
         if enabled is not None:
             params["disable"] = 0 if enabled else 1
         if content is not None:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes is not None:
             params["nodes"] = nodes

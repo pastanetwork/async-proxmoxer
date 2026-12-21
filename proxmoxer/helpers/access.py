@@ -4,14 +4,15 @@ Access management helpers for Proxmoxer.
 Provides high-level async API for managing Proxmox authentication,
 users, groups, roles, ACLs, and TFA (Two-Factor Authentication).
 """
+
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
-from ._utils import StrEnum, to_list
 from ..types import ResponseData
+from ._utils import StrEnum, to_list
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,9 @@ class User:
             tokens=to_list(data.get("tokens")) or [],
             realm_type=data.get("realm-type"),
             tfa_locked_until=data.get("tfa-locked-until"),
-            totp_locked=bool(data.get("totp-locked", 0)) if data.get("totp-locked") is not None else None,
+            totp_locked=bool(data.get("totp-locked", 0))
+            if data.get("totp-locked") is not None
+            else None,
         )
 
 

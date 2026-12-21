@@ -222,7 +222,11 @@ class TestCeph:
         ]
 
     async def test_flags(self, server, proxmox):
-        server.on("GET", "/cluster/ceph/flags", [{"name": "noout", "value": 1}, {"name": "pause", "value": 0}])
+        server.on(
+            "GET",
+            "/cluster/ceph/flags",
+            [{"name": "noout", "value": 1}, {"name": "pause", "value": 0}],
+        )
         ceph = CephManager(proxmox, "n1")
         assert await ceph.get_flags() == {"noout": True, "pause": False}
         await ceph.set_flag("noout")
@@ -263,7 +267,9 @@ class TestNodes:
         server.on(
             "GET", "/nodes/n1/disks/list", [{"devpath": "/dev/a", "type": "ssd"}, {"type": "hdd"}]
         )
-        server.on("GET", "/nodes/n1/disks/lvm", {"children": [{"name": "pve", "size": 5, "free": 1}]})
+        server.on(
+            "GET", "/nodes/n1/disks/lvm", {"children": [{"name": "pve", "size": 5, "free": 1}]}
+        )
         disks = DiskManager(proxmox, "n1")
         assert [d.devpath for d in await disks.get_disks_by_type("ssd")] == ["/dev/a"]
         assert [(vg.vg, vg.size) for vg in await disks.list_lvm()] == [("pve", 5)]
@@ -308,7 +314,9 @@ class TestTasks:
     def set_log(self, server, count):
         def answer(request):
             start, limit = (int(request.query[k][0]) for k in ("start", "limit"))
-            lines = [{"n": n + 1, "t": f"line {n + 1}"} for n in range(count)][start : start + limit]
+            lines = [{"n": n + 1, "t": f"line {n + 1}"} for n in range(count)][
+                start : start + limit
+            ]
             return lines or [{"n": 1, "t": "no content"}]
 
         server.on("GET", f"{self.TASK}/log", answer)
@@ -342,7 +350,9 @@ class TestTasks:
 
     async def test_cluster_tasks(self, server, proxmox):
         statuses = ["OK", "no space", None, "WARNINGS: 2", "killed"]
-        server.on("GET", "/cluster/tasks", [{"upid": str(i), "status": s} for i, s in enumerate(statuses)])
+        server.on(
+            "GET", "/cluster/tasks", [{"upid": str(i), "status": s} for i, s in enumerate(statuses)]
+        )
         tasks = TasksHelper(proxmox)
         assert [t.upid for t in await tasks.get_failed_tasks()] == ["1", "4"]
         assert [t.upid for t in await tasks.get_failed_tasks(limit=1)] == ["1"]

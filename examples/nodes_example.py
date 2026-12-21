@@ -4,7 +4,9 @@ NodeManager Example - VM/Container Management and Node Operations
 This example demonstrates node-specific operations including VM/container
 lifecycle, snapshots, QEMU guest agent, storage, and services.
 """
+
 import asyncio
+
 from proxmoxer import ProxmoxAPI
 from proxmoxer.helpers import NodeManager, VMType
 
@@ -290,7 +292,7 @@ async def main():
     # Get storage status
     print("\n[Storage Status]")
     status = await node.get_storage_status("local")
-    print(f"Local storage:")
+    print("Local storage:")
     print(f"  Active: {status.get('active', 'N/A')}")
     print(f"  Type: {status.get('type', 'N/A')}")
 
@@ -435,6 +437,7 @@ async def main():
                 print(f"    Issuer: {cert.issuer}")
             if cert.notafter:
                 from datetime import datetime
+
                 expiry = datetime.fromtimestamp(cert.notafter)
                 print(f"    Expires: {expiry.strftime('%Y-%m-%d')}")
     except Exception as e:

@@ -4,9 +4,11 @@ NotificationManager Example - Notification System
 This example demonstrates notification configuration including SMTP,
 Gotify, webhooks, matchers, and targets.
 """
+
 import asyncio
+
 from proxmoxer import ProxmoxAPI
-from proxmoxer.helpers import NotificationManager, EndpointType, NotificationSeverity
+from proxmoxer.helpers import EndpointType, NotificationManager, NotificationSeverity
 
 
 async def main():

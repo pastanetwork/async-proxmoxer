@@ -4,9 +4,11 @@ TasksHelper Example - Asynchronous Task Tracking
 This example demonstrates how to track, wait for, and monitor
 Proxmox asynchronous tasks (UPIDs).
 """
+
 import asyncio
+
 from proxmoxer import ProxmoxAPI
-from proxmoxer.helpers import TasksHelper, NodeManager, VMType
+from proxmoxer.helpers import NodeManager, TasksHelper, VMType
 
 
 async def main():
@@ -33,7 +35,7 @@ async def main():
     print("\n[2] PARSE UPID")
     print("-" * 60)
     parsed = tasks.parse_upid(upid)
-    print(f"Parsed UPID:")
+    print("Parsed UPID:")
     print(f"  Node: {parsed['node']}")
     print(f"  Type: {parsed['type']}")
     print(f"  User: {parsed['user']}")
@@ -43,7 +45,7 @@ async def main():
     print("\n[3] GET TASK STATUS")
     print("-" * 60)
     task = await tasks.get_task_status(upid)
-    print(f"Task Status:")
+    print("Task Status:")
     print(f"  UPID: {task.upid}")
     print(f"  Type: {task.type}")
     print(f"  Status: {task.status}")
@@ -54,7 +56,7 @@ async def main():
     print("-" * 60)
     try:
         completed_task = await tasks.wait_for_task(upid, timeout=60)
-        print(f"Task completed successfully")
+        print("Task completed successfully")
         print(f"  Exit status: {completed_task.exitstatus}")
         print(f"  Successful: {completed_task.is_successful}")
     except asyncio.TimeoutError:
@@ -90,7 +92,7 @@ async def main():
     print("\n[7] STREAM TASK LOG (Real-time)")
     print("-" * 60)
     upid3 = await node.backup_vm(100, storage="local", mode="snapshot")
-    print(f"Started backup... Streaming log:")
+    print("Started backup... Streaming log:")
 
     # Stream log with callback
     def log_callback(line):
@@ -106,7 +108,7 @@ async def main():
     task2 = await node.create_snapshot(101, VMType.QEMU, "snap1")
     task3 = await node.create_snapshot(102, VMType.QEMU, "snap1")
 
-    print(f"Created 3 snapshot tasks, waiting for all...")
+    print("Created 3 snapshot tasks, waiting for all...")
     completed_tasks = await tasks.wait_for_tasks(
         [task1, task2, task3],
         timeout=300,

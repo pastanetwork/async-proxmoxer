@@ -4,6 +4,7 @@ Notification system helpers for Proxmoxer.
 Provides high-level async API for managing Proxmox notification system
 including endpoints (SMTP, Gotify, webhook), matchers, and targets.
 """
+
 from __future__ import annotations
 
 import logging
@@ -11,8 +12,8 @@ from base64 import b64encode
 from dataclasses import dataclass
 from typing import Any
 
-from ._utils import StrEnum, to_list
 from ..types import ResponseData
+from ._utils import StrEnum, to_list
 
 logger = logging.getLogger(__name__)
 

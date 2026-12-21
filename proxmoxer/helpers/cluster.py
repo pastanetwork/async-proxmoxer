@@ -4,14 +4,15 @@ Cluster management helpers for Proxmoxer.
 Provides high-level async API for managing Proxmox cluster operations,
 including HA, backup, ACME, SDN, and notifications.
 """
+
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
 from typing import Any
 
-from ._utils import StrEnum
 from ..types import ResponseData
+from ._utils import StrEnum
 
 logger = logging.getLogger(__name__)
 
@@ -329,9 +330,7 @@ class ClusterManager:
         """
         return await self.proxmox.cluster.status.get()
 
-    async def list_resources(
-        self, type: str | None = None
-    ) -> list[ClusterResource]:
+    async def list_resources(self, type: str | None = None) -> list[ClusterResource]:
         """
         Get cluster resources.
 

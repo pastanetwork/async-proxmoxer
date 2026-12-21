@@ -3,6 +3,7 @@ Connection pooling for Proxmoxer.
 
 Manages reusable connections with health checking, limits, and automatic cleanup.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -155,9 +156,7 @@ class ConnectionPool(Generic[T]):
                     self._stats["total_closed"] += 1
             self._connections.clear()
 
-        logger.info(
-            f"Connection pool closed. Stats: {self._stats}"
-        )
+        logger.info(f"Connection pool closed. Stats: {self._stats}")
 
     async def __aenter__(self) -> ConnectionPool[T]:
         """Start the pool."""

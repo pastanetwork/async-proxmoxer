@@ -9,9 +9,7 @@ from setuptools import setup
 
 def get_version():
     """Extract version from __init__.py without importing the module."""
-    init_path = os.path.join(
-        os.path.dirname(__file__), "proxmoxer", "__init__.py"
-    )
+    init_path = os.path.join(os.path.dirname(__file__), "proxmoxer", "__init__.py")
     with codecs.open(init_path, encoding="utf-8") as f:
         content = f.read()
     match = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']', content)
@@ -34,7 +32,7 @@ if not os.path.exists("README.txt") and "sdist" in sys.argv:
 try:
     readme = "README.txt" if os.path.exists("README.txt") else "README.rst"
     long_description = codecs.open(readme, encoding="utf-8").read()
-except IOError:
+except OSError:
     long_description = "Could not read README.txt"
 
 

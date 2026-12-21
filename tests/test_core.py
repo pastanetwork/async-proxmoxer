@@ -62,7 +62,18 @@ class TestPaths:
 
     @pytest.mark.parametrize(
         "segment",
-        ["..", ".", "../101", "a/../b", "%2e%2e", "%2E./x", "..%2F101", "x%2f..%2fy", b"..", ["a", ".."]],
+        [
+            "..",
+            ".",
+            "../101",
+            "a/../b",
+            "%2e%2e",
+            "%2E./x",
+            "..%2F101",
+            "x%2f..%2fy",
+            b"..",
+            ["a", ".."],
+        ],
     )
     def test_dot_segments_are_refused(self, segment):
         with pytest.raises(ValidationError):
@@ -71,7 +82,14 @@ class TestPaths:
             self.resource.url_join(BASE_URL, *(segment if isinstance(segment, list) else [segment]))
 
     def test_names_with_dots_are_accepted(self):
-        assert url(self.resource("pve.example.com", )) == BASE_URL + "pve.example.com"
+        assert (
+            url(
+                self.resource(
+                    "pve.example.com",
+                )
+            )
+            == BASE_URL + "pve.example.com"
+        )
         assert url(self.resource("...")) == BASE_URL + "..."
 
     async def test_special_characters_stay_in_the_path(self, server, proxmox):
@@ -156,7 +174,9 @@ class TestRequests:
         assert exc_info.value.message == "Bad Request: Parameter verification failed."
 
     async def test_error_message_is_kept(self, server, proxmox):
-        server.on("PUT", "/nodes", error(500, "failed", message="detected modified configuration\n"))
+        server.on(
+            "PUT", "/nodes", error(500, "failed", message="detected modified configuration\n")
+        )
 
         with pytest.raises(ResourceException, match="detected modified configuration"):
             await proxmox.nodes.put()
@@ -180,7 +200,11 @@ class TestRequests:
 
     async def test_secrets_are_not_logged(self, server, connect, caplog):
         caplog.set_level(logging.DEBUG, logger="proxmoxer")
-        server.on("POST", "/access/ticket", {"ticket": "secret-ticket", "CSRFPreventionToken": "secret-csrf"})
+        server.on(
+            "POST",
+            "/access/ticket",
+            {"ticket": "secret-ticket", "CSRFPreventionToken": "secret-csrf"},
+        )
         server.on("POST", "/access/users/a@pve/token/b", {"value": "secret-value"})
         api = await connect(user="root@pam", password="secret-password")
 

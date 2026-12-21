@@ -60,8 +60,12 @@ class TestCommands:
     async def test_paths_and_options(self, recorder):
         api, session = recorder
         await api.nodes("pve").qemu(100).status.current.get()
-        await api.nodes("pve").qemu(100).config.put(
-            description="two words; reboot #", onboot=True, name=None, delete=["net0", "net1"]
+        await (
+            api.nodes("pve")
+            .qemu(100)
+            .config.put(
+                description="two words; reboot #", onboot=True, name=None, delete=["net0", "net1"]
+            )
         )
         await api.storage("local").content("local:iso/my file.iso").delete()
         await api.pools.post(poolid="a")
@@ -116,8 +120,10 @@ class TestCommands:
 class TestUpload:
     async def test_success(self, recorder):
         api, session = recorder
-        await api.nodes("n").storage("local").upload.post(
-            content="iso", filename=("a.iso", io.BytesIO(b"data"))
+        await (
+            api.nodes("n")
+            .storage("local")
+            .upload.post(content="iso", filename=("a.iso", io.BytesIO(b"data")))
         )
 
         ((path, content),) = session.files.items()

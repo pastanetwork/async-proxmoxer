@@ -4,14 +4,15 @@ Firewall helpers for Proxmoxer.
 Provides high-level async API for managing the firewall of the VMs and containers, of
 the nodes and of the cluster, with full type safety.
 """
+
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, fields
 from typing import Any, Literal
 
-from ._utils import StrEnum
 from ..types import ResponseData
+from ._utils import StrEnum
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +147,9 @@ class NodeFirewallOptions:
         """Create NodeFirewallOptions from API response."""
         options = {f.name: data[f.name] for f in fields(cls) if f.name in data}
         # Proxmox writes booleans as 0 or 1
-        return cls(**{k: bool(v) if "bool" in cls.__annotations__[k] else v for k, v in options.items()})
+        return cls(
+            **{k: bool(v) if "bool" in cls.__annotations__[k] else v for k, v in options.items()}
+        )
 
 
 @dataclass
@@ -817,7 +820,9 @@ class _ObjectsMixin(_FirewallBase):
 
     # ============= References =============
 
-    async def get_refs(self, ref_type: Literal["alias", "ipset"] | None = None) -> list[FirewallRef]:
+    async def get_refs(
+        self, ref_type: Literal["alias", "ipset"] | None = None
+    ) -> list[FirewallRef]:
         """
         Get firewall references (aliases and IP sets that can be used in rules).
 

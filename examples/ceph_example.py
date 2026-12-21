@@ -4,7 +4,9 @@ CephManager Example - Ceph Storage Operations
 This example demonstrates Ceph cluster initialization and management
 including OSDs, monitors, managers, pools, and CephFS.
 """
+
 import asyncio
+
 from proxmoxer import ProxmoxAPI
 from proxmoxer.helpers import CephManager
 

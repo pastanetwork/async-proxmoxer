@@ -134,9 +134,7 @@ class Files:
                     if progress_callback:
                         progress_callback(bytes_read, file_size)
 
-            logger.debug(
-                f"Calculated {algorithm} checksum for {file_path}: {hasher.hexdigest()}"
-            )
+            logger.debug(f"Calculated {algorithm} checksum for {file_path}: {hasher.hexdigest()}")
 
             return hasher.hexdigest()
 
@@ -209,9 +207,13 @@ class Files:
 
             # The file is read while it is sent, it does not have to fit in memory
             with file_path.open("rb") as file_obj:
-                upid = await self._prox.nodes(self._node).storage(self._storage).upload.post(
-                    **upload_params,
-                    filename=(file_path.name, file_obj),
+                upid = (
+                    await self._prox.nodes(self._node)
+                    .storage(self._storage)
+                    .upload.post(
+                        **upload_params,
+                        filename=(file_path.name, file_obj),
+                    )
                 )
 
             return await self._get_result(upid, wait_for_task)

@@ -4,13 +4,15 @@ ClusterManager Example - Cluster Operations, HA, Backup, and Replication
 This example demonstrates cluster-wide operations including high availability,
 backup jobs, replication, and ACME certificate management.
 """
+
 import asyncio
+
 from proxmoxer import ProxmoxAPI
 from proxmoxer.helpers import (
+    BackupCompression,
+    BackupMode,
     ClusterManager,
     HAState,
-    BackupMode,
-    BackupCompression,
 )
 
 

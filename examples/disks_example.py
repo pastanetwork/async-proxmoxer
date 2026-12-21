@@ -4,7 +4,9 @@ DiskManager Example - Disk Management and Storage Initialization
 This example demonstrates disk operations including listing disks,
 SMART monitoring, and creating LVM, ZFS, and directory storage.
 """
+
 import asyncio
+
 from proxmoxer import ProxmoxAPI
 from proxmoxer.helpers import DiskManager, DiskType
 

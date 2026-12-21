@@ -4,6 +4,7 @@ Node management helpers for Proxmoxer.
 Provides high-level async API for managing Proxmox nodes,
 VMs, containers, storage, and services.
 """
+
 from __future__ import annotations
 
 import io
@@ -11,8 +12,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from ._utils import StrEnum
 from ..types import ResponseData
+from ._utils import StrEnum
 
 logger = logging.getLogger(__name__)
 
@@ -374,7 +375,9 @@ class NetworkInterface:
             autostart=bool(data.get("autostart", 0)) if data.get("autostart") is not None else None,
             bridge_ports=data.get("bridge_ports"),
             bridge_stp=data.get("bridge_stp"),
-            bridge_vlan_aware=bool(data.get("bridge_vlan_aware", 0)) if data.get("bridge_vlan_aware") is not None else None,
+            bridge_vlan_aware=bool(data.get("bridge_vlan_aware", 0))
+            if data.get("bridge_vlan_aware") is not None
+            else None,
             cidr=data.get("cidr"),
             cidr6=data.get("cidr6"),
             comments=data.get("comments"),
@@ -483,8 +486,12 @@ class QemuAgentExecResult:
             signal=data.get("signal"),
             out_data=data.get("out-data"),
             err_data=data.get("err-data"),
-            out_truncated=bool(data.get("out-truncated", 0)) if data.get("out-truncated") is not None else None,
-            err_truncated=bool(data.get("err-truncated", 0)) if data.get("err-truncated") is not None else None,
+            out_truncated=bool(data.get("out-truncated", 0))
+            if data.get("out-truncated") is not None
+            else None,
+            err_truncated=bool(data.get("err-truncated", 0))
+            if data.get("err-truncated") is not None
+            else None,
         )
 
 
@@ -838,9 +845,7 @@ class NodeManager:
         else:
             return await self._node_api.lxc(vmid).config.get()
 
-    async def update_vm_config(
-        self, vmid: int, vm_type: VMType, **config: Any
-    ) -> None:
+    async def update_vm_config(self, vmid: int, vm_type: VMType, **config: Any) -> None:
         """
         Update VM/container configuration.
 
@@ -854,9 +859,7 @@ class NodeManager:
         else:
             await self._node_api.lxc(vmid).config.put(**config)
 
-    async def create_vm(
-        self, vmid: int, vm_type: VMType = VMType.QEMU, **config: Any
-    ) -> str:
+    async def create_vm(self, vmid: int, vm_type: VMType = VMType.QEMU, **config: Any) -> str:
         """
         Create a new VM or container.
 
@@ -1177,9 +1180,7 @@ class NodeManager:
         else:
             return await self._node_api.lxc(vmid).snapshot(snapname).delete(**params)
 
-    async def rollback_snapshot(
-        self, vmid: int, vm_type: VMType, snapname: str
-    ) -> str:
+    async def rollback_snapshot(self, vmid: int, vm_type: VMType, snapname: str) -> str:
         """
         Rollback to a snapshot.
 

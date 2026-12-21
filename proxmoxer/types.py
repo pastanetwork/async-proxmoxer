@@ -4,10 +4,10 @@ Type definitions and protocols for Proxmoxer.
 Provides type hints, protocols, and typed dictionaries for
 improved type safety and IDE support.
 """
+
 from __future__ import annotations
 
 from typing import Any, Literal, Protocol, TypedDict, runtime_checkable
-
 
 # Service types
 ServiceType = Literal["PVE", "PMG", "PBS", "PDM"]

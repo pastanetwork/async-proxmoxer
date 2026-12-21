@@ -4,7 +4,9 @@ AccessManager Example - User, Group, Role, and ACL Management
 This example demonstrates how to manage authentication, users, groups,
 roles, ACLs, and API tokens in Proxmox VE.
 """
+
 import asyncio
+
 from proxmoxer import ProxmoxAPI
 from proxmoxer.helpers import AccessManager
 
@@ -124,10 +126,10 @@ async def main():
     await access.create_role(
         roleid="VMOperator",
         privs=[
-            "VM.Audit",        # View VM configuration
-            "VM.Console",      # Access VM console
-            "VM.PowerMgmt",    # Start/stop/reboot VMs
-            "Datastore.Audit", # View storage
+            "VM.Audit",  # View VM configuration
+            "VM.Console",  # Access VM console
+            "VM.PowerMgmt",  # Start/stop/reboot VMs
+            "Datastore.Audit",  # View storage
         ],
     )
     print("Created role: VMOperator")

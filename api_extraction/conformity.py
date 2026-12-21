@@ -345,7 +345,9 @@ async def _record(schema: Schema, helper: tuple[str, type, str]) -> Recording:
                 resource = ProxmoxResource(
                     base_url="", session=session, serializer=get_serializer("https")
                 )
-                instance = cls(resource, **create_arguments(cls.__init__, choice, all_arguments=True))
+                instance = cls(
+                    resource, **create_arguments(cls.__init__, choice, all_arguments=True)
+                )
                 method = getattr(instance, name)
                 arguments = create_arguments(method, choice, all_arguments=all_arguments)
 

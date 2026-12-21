@@ -4,16 +4,18 @@ Task management helpers for Proxmoxer.
 Provides high-level async API for tracking and waiting for Proxmox tasks
 (asynchronous operations identified by UPID).
 """
+
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
-from ._utils import StrEnum
 from ..tools.tasks import is_success
 from ..types import ResponseData
+from ._utils import StrEnum
 
 logger = logging.getLogger(__name__)
 
@@ -184,15 +186,15 @@ class TasksHelper:
             parsed = self.parse_upid(upid)
             node = parsed["node"]
 
-        return await self.proxmox.nodes(node).tasks(upid).log.get(
-            start=start, limit=limit
-        )
+        return await self.proxmox.nodes(node).tasks(upid).log.get(start=start, limit=limit)
 
     async def _read_log(self, upid: str, node: str, start: int = 0) -> list[str]:
         """Read all the lines that a log has now, from a line to the last one."""
         lines: list[str] = []
         while True:
-            page = await self.get_task_log(upid, node, start=start + len(lines), limit=LOG_PAGE_SIZE)
+            page = await self.get_task_log(
+                upid, node, start=start + len(lines), limit=LOG_PAGE_SIZE
+            )
             # What Proxmox answers when there is no line yet
             if len(page) == 1 and page[0].get("t") == "no content":
                 return lines
@@ -456,9 +458,7 @@ class TasksHelper:
 
         return [t for t in tasks if t.is_running]
 
-    async def get_failed_tasks(
-        self, node: str | None = None, limit: int = 50
-    ) -> list[Task]:
+    async def get_failed_tasks(self, node: str | None = None, limit: int = 50) -> list[Task]:
         """
         Get recently failed tasks.
 

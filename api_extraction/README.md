@@ -118,16 +118,16 @@ openapi-generator generate \
 import json
 
 # Charger l'OpenAPI
-with open('proxmox_api_complete.json') as f:
+with open("proxmox_api_complete.json") as f:
     api = json.load(f)
 
 # Trouver tous les endpoints VM
-vm_paths = [p for p in api['paths'] if '/qemu/' in p]
+vm_paths = [p for p in api["paths"] if "/qemu/" in p]
 print(f"VM endpoints: {len(vm_paths)}")
 
 # Vérifier un endpoint spécifique
-if '/nodes/{node}/qemu/{vmid}/status/start' in api['paths']:
-    op = api['paths']['/nodes/{node}/qemu/{vmid}/status/start']['post']
+if "/nodes/{node}/qemu/{vmid}/status/start" in api["paths"]:
+    op = api["paths"]["/nodes/{node}/qemu/{vmid}/status/start"]["post"]
     print(f"Tags: {op['tags']}")
     print(f"Parameters: {[p['name'] for p in op['parameters']]}")
 ```

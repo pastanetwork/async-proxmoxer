@@ -219,8 +219,10 @@ class TestUpload:
     async def test_upload(self, host, connect):
         api = await connect()
         content = bytes(range(256)) * 10_000
-        await api.nodes("n").storage("local").upload.post(
-            content="iso", filename=("my file.iso", io.BytesIO(content))
+        await (
+            api.nodes("n")
+            .storage("local")
+            .upload.post(content="iso", filename=("my file.iso", io.BytesIO(content)))
         )
 
         (command,) = host.commands

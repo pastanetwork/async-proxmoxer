@@ -4,9 +4,11 @@ StorageManager Example - Storage Configuration
 This example demonstrates storage backend configuration for NFS, CIFS,
 LVM, ZFS, Ceph, PBS, and more.
 """
+
 import asyncio
+
 from proxmoxer import ProxmoxAPI
-from proxmoxer.helpers import StorageManager, StorageType, ContentType
+from proxmoxer.helpers import ContentType, StorageManager, StorageType
 
 
 async def main():

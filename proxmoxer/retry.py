@@ -4,6 +4,7 @@ Retry logic with exponential backoff for Proxmoxer.
 Provides decorators and classes for automatic retry of failed operations
 with configurable backoff strategies.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -11,7 +12,7 @@ import functools
 import logging
 import random
 from collections.abc import Awaitable, Callable
-from typing import Any, Type, TypeVar
+from typing import Any, TypeVar
 
 from .exceptions import RetryExhaustedError, TimeoutError
 from .types import RetryConfig
@@ -40,7 +41,7 @@ class RetryStrategy:
         max_delay: float = 60.0,
         exponential_base: float = 2.0,
         jitter: bool = True,
-        retryable_exceptions: tuple[Type[Exception], ...] | None = None,
+        retryable_exceptions: tuple[type[Exception], ...] | None = None,
     ) -> None:
         """
         Initialize retry strategy.
@@ -116,7 +117,7 @@ class RetryStrategy:
         return max(0, delay)
 
     @classmethod
-    def from_config(cls, config: RetryConfig) -> "RetryStrategy":
+    def from_config(cls, config: RetryConfig) -> RetryStrategy:
         """
         Create retry strategy from configuration dict.
 
@@ -142,7 +143,7 @@ def retry_async(
     max_delay: float = 60.0,
     exponential_base: float = 2.0,
     jitter: bool = True,
-    retryable_exceptions: tuple[Type[Exception], ...] | None = None,
+    retryable_exceptions: tuple[type[Exception], ...] | None = None,
     timeout: float | None = None,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """
@@ -302,7 +303,7 @@ class RetryContext:
         max_delay: float = 60.0,
         exponential_base: float = 2.0,
         jitter: bool = True,
-        retryable_exceptions: tuple[Type[Exception], ...] | None = None,
+        retryable_exceptions: tuple[type[Exception], ...] | None = None,
     ) -> None:
         """
         Initialize retry context.
@@ -327,7 +328,7 @@ class RetryContext:
         self.last_exception: Exception | None = None
         self._success = False
 
-    async def __aenter__(self) -> "RetryContext":
+    async def __aenter__(self) -> RetryContext:
         """Enter context."""
         self.attempt = 1
         return self

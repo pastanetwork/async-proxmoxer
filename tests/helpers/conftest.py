@@ -58,6 +58,7 @@ def mock_node_api():
 
 # ========== NodeManager Fixtures ==========
 
+
 @pytest.fixture
 def sample_node_status_full():
     """Complete node status with all nested objects."""
@@ -144,6 +145,7 @@ def sample_network_interface_data():
 
 # ========== AccessManager Fixtures ==========
 
+
 @pytest.fixture
 def sample_user_data():
     """Sample user data."""
@@ -179,6 +181,7 @@ def sample_role_data():
 
 
 # ========== ClusterManager Fixtures ==========
+
 
 @pytest.fixture
 def sample_cluster_resource():
@@ -222,6 +225,7 @@ def sample_backup_job():
 
 # ========== DiskManager Fixtures ==========
 
+
 @pytest.fixture
 def sample_disk_data():
     """Sample disk data."""
@@ -247,6 +251,7 @@ def sample_smart_info():
 
 
 # ========== FirewallManager Fixtures ==========
+
 
 @pytest.fixture
 def sample_firewall_rule():
@@ -275,6 +280,7 @@ def sample_firewall_options():
 
 
 # ========== CephManager Fixtures ==========
+
 
 @pytest.fixture
 def sample_ceph_osd():
@@ -305,6 +311,7 @@ def sample_ceph_pool():
 
 # ========== StorageManager Fixtures ==========
 
+
 @pytest.fixture
 def sample_storage_data():
     """Sample storage data."""
@@ -319,6 +326,7 @@ def sample_storage_data():
 
 
 # ========== SDNManager Fixtures ==========
+
 
 @pytest.fixture
 def sample_vnet_data():
@@ -344,6 +352,7 @@ def sample_zone_data():
 
 # ========== PoolManager Fixtures ==========
 
+
 @pytest.fixture
 def sample_pool_data():
     """Sample pool data."""
@@ -363,6 +372,7 @@ def sample_pool_data():
 
 # ========== TasksHelper Fixtures ==========
 
+
 @pytest.fixture
 def sample_task_data():
     """Sample task data."""
@@ -381,6 +391,7 @@ def sample_task_data():
 
 
 # ========== NotificationManager Fixtures ==========
+
 
 @pytest.fixture
 def sample_smtp_endpoint():
