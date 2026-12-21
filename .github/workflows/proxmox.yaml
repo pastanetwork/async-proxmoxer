@@ -1,0 +1,103 @@
+# Trial: start Proxmox VE in a container and use the library against it
+name: Proxmox
+
+on:
+  push:
+    branches: [ci-proxmox]
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Unofficial image of Proxmox VE, pinned so that it only changes on purpose
+  IMAGE: dockurr/proxmox:9.3.1@sha256:cc20ad9c45a67eafe41da43cad5e9f2f91269b85cd28abba9697e408a80ed61e
+  # Only for this throwaway container
+  PVE_PASSWORD: ci-password
+
+jobs:
+  proxmox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Download the image
+        run: time docker pull "$IMAGE"
+
+      - name: Start Proxmox VE
+        # KVM is only needed to start virtual machines
+        run: |
+          docker run -d --name pve --hostname pve --privileged \
+            -e PASSWORD="$PVE_PASSWORD" -e REQUIRE_KVM=N \
+            -p 8006:8006 --stop-timeout 120 "$IMAGE"
+          echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Install the package
+        run: pip install -e .
+
+      - name: Wait for the API
+        run: |
+          for _ in $(seq 120); do
+            if curl -ksf -o /dev/null https://127.0.0.1:8006/api2/json/access/ticket \
+                --data-urlencode username=root@pam --data-urlencode password="$PVE_PASSWORD"; then
+              echo "API ready $(( $(date +%s) - STARTED )) s after the start"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "The API did not answer in 10 minutes"
+          exit 1
+
+      - name: Read and write with the library
+        run: |
+          python - <<'EOF'
+          import asyncio
+          import os
+          import time
+
+          from proxmoxer import ProxmoxAPI
+          from proxmoxer.tools import Tasks
+
+
+          async def main():
+              start = time.monotonic()
+              async with await ProxmoxAPI.create(
+                  "127.0.0.1", user="root@pam", password=os.environ["PVE_PASSWORD"], verify_ssl=False
+              ) as pve:
+                  print("version:", await pve.version.get())
+                  nodes = [n["node"] for n in await pve.nodes.get()]
+                  print("nodes:", nodes)
+                  node = pve.nodes(nodes[0])
+
+                  # A virtual machine that is never started, so KVM is not needed
+                  upid = await node.qemu.post(vmid=100, name="ci", memory=512)
+                  print("VM created:", await Tasks.wait_for_task(pve, upid, timeout=120))
+                  vm = node.qemu(100)
+                  await vm.firewall.options.put(enable=1)
+                  await vm.firewall.rules.post(
+                      type="in", action="ACCEPT", proto="tcp", dport="22", enable=1
+                  )
+                  print("VM rules:", await vm.firewall.rules.get())
+                  print("VM firewall:", await vm.firewall.options.get())
+
+                  await pve.cluster.firewall.ipset.post(name="ci")
+                  await pve.cluster.firewall.ipset("ci").post(cidr="192.0.2.0/24")
+                  print("ipset:", await pve.cluster.firewall.ipset("ci").get())
+
+                  upid = await vm.delete()
+                  print("VM deleted:", await Tasks.wait_for_task(pve, upid, timeout=120))
+              print(f"done in {time.monotonic() - start:.1f} s")
+
+
+          asyncio.run(main())
+          EOF
+
+      - name: Logs of the container
+        if: always()
+        run: docker logs pve 2>&1 | tail -n 150
