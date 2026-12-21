@@ -28,8 +28,6 @@ jobs:
     env:
       PROXMOX_TEST_HOST: 127.0.0.1
       PROXMOX_TEST_SSH_PORT: "2222"
-      PROXMOX_TEST_SSH_KEY: ${{ runner.temp }}/pve_key
-      PROXMOX_TEST_SSH_KNOWN_HOSTS: ${{ runner.temp }}/known_hosts
     steps:
       - uses: actions/checkout@v7
 
@@ -42,10 +40,13 @@ jobs:
       - name: Start Proxmox VE
         # KVM is only needed to start virtual machines, which the tests never do
         run: |
-          ssh-keygen -q -t ed25519 -N "" -f "$PROXMOX_TEST_SSH_KEY"
+          key="$RUNNER_TEMP/pve_key"
+          echo "PROXMOX_TEST_SSH_KEY=$key" >> "$GITHUB_ENV"
+          echo "PROXMOX_TEST_SSH_KNOWN_HOSTS=$RUNNER_TEMP/known_hosts" >> "$GITHUB_ENV"
+          ssh-keygen -q -t ed25519 -N "" -f "$key"
           docker run -d --name pve --hostname pve --privileged \
             -e PASSWORD="$PROXMOX_TEST_PASSWORD" -e REQUIRE_KVM=N -e SSH=Y \
-            -v "$PROXMOX_TEST_SSH_KEY.pub:/run/ssh-imports/authorized_keys.in:ro" \
+            -v "$key.pub:/run/ssh-imports/authorized_keys.in:ro" \
             -p 8006:8006 -p 2222:22 --stop-timeout 120 "$IMAGE"
 
       - name: Install the package
