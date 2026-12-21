@@ -3,6 +3,7 @@
 **Fixes**
 
 * Packaging: the license is an SPDX expression, as setuptools 77 and later expect. setuptools gave until 2027-02-18 to stop using the old form, after which the package may no longer build
+* Files, https: an upload is written the way Proxmox reads it. Proxmox refused every upload with "upload failed": the header `Content-Type` of each part came before `Content-Disposition`
 
 ## 3.2.0 (2026-12-21)
 

@@ -407,6 +407,56 @@ class TestUpload:
         server.on("POST", "/upload", 0.6)
         await api.upload.post(filename=io.BytesIO(b"x"))
 
+    async def test_parts_as_proxmox_reads_them(self, server, proxmox):
+        """
+        Proxmox parses an upload itself: it reads its fields in a fixed order, then the file,
+        and only finds a part whose first header is Content-Disposition.
+        """
+        await proxmox.upload.post(
+            filename=("x.iso", io.BytesIO(b"data")),
+            checksum="abc",
+            content="iso",
+            **{"checksum-algorithm": "sha256"},
+        )
+
+        request = server.received()[0]
+        parts = parse_multipart(request)
+        assert [head.strip().split("\r\n")[0] for head, _ in parts] == [
+            'Content-Disposition: form-data; name="content"',
+            'Content-Disposition: form-data; name="checksum-algorithm"',
+            'Content-Disposition: form-data; name="checksum"',
+            'Content-Disposition: form-data; name="filename"; filename="x.iso"',
+        ]
+        assert [content for _, content in parts] == [b"iso", b"sha256", b"abc", b"data"]
+        # Proxmox refuses the chunked encoding
+        assert int(request.headers["Content-Length"]) == len(request.body)
+        assert "Transfer-Encoding" not in request.headers
+
+    async def test_file_is_sent_from_its_position(self, server, proxmox, monkeypatch):
+        monkeypatch.setattr(https.MultipartBody, "chunk_size", 3)
+        file_obj = io.BytesIO(b"skipped|sent in chunks")
+        file_obj.seek(8)
+
+        await proxmox.upload.post(filename=("x.iso", file_obj))
+
+        assert parse_multipart(server.received()[0])[0][1] == b"sent in chunks"
+
+    async def test_file_that_gets_shorter(self, tmp_path):
+        path = tmp_path / "x.iso"
+        path.write_bytes(b"0123456789")
+        with path.open("rb") as file_obj:
+            body = https.MultipartBody([], [("filename", "x.iso", file_obj)])
+            with path.open("r+b") as writer:
+                writer.truncate(3)
+
+            with pytest.raises(OSError, match="got shorter"):
+                async for _ in body.stream():
+                    pass
+
+    def test_names_are_escaped(self):
+        body = https.MultipartBody([], [("filename", 'a"b\r\n.iso', io.BytesIO(b""))])
+        assert 'filename="a%22b%0D%0A.iso"' in body._pieces[0].decode()
+
 
 class TestGetFileSize:
     @pytest.mark.parametrize("size", [0, 100, 10 * 1024 * 1024])
