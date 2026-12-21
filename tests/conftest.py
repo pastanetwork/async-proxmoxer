@@ -1,5 +1,7 @@
 """Fixtures shared by all the tests."""
 
+import sys
+
 import pytest
 
 from proxmoxer import ProxmoxAPI
@@ -7,6 +9,15 @@ from proxmoxer.backends import https
 from proxmoxer.retry import RetryStrategy
 
 from .fake_proxmox import FakeProxmox, create_certificate
+
+
+def pytest_configure(config):
+    """Ignore a false alarm of asyncio, fixed in Python 3.11."""
+    if sys.version_info < (3, 11):
+        # When the server closes the connection, the socket is closed but not marked as such
+        config.addinivalue_line(
+            "filterwarnings", "ignore:unclosed transport <asyncio.sslproto:ResourceWarning"
+        )
 
 
 @pytest.fixture(scope="session")
