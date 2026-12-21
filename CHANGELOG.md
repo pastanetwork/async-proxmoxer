@@ -31,6 +31,7 @@
 * ssh: `passphrase`, `config_file`, `known_hosts`, `sudo` and `forward_ssh_agent`
 * Support for Proxmox Datacenter Manager (`service="PDM"`)
 * Python 3.13 and 3.14 are tested
+* Up to date with proxmoxer 2.3.0 and its `develop` branch of 2026-12-01
 
 ## 3.1.1 (2026-12-21)
 
@@ -59,6 +60,14 @@
 * Added comprehensive type hints (mypy strict mode)
 * Added Files and Tasks tools for advanced operations
 * Multiple new helper modules (access, cluster, nodes, storage, etc.)
+
+## 2.3.0 (2026-02-07)
+
+* Improvement (all): Add exit_code to Response from command_base and ResourceException ([John Hollowell](https://github.com/jhollowe))
+* Improvement (local,openssh,paramiko): Add workaround for broken pvesh output ([Markus Reiter](https://github.com/reitermarkus))
+* Bugfix (https): Update 2FA to support modern 2-step flow ([jpattWPC](https://github.com/jpattWPC))
+* Improvement (https): Support direct proxy configuration ([Eric Baudach](https://github.com/sniffer32))
+* Bugfix (all): Only decode response as JSON if call was successful ([Michael Ablassmeier](https://github.com/abbbi))
 
 ## 2.2.0 (2024-12-13)
 
