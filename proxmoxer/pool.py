@@ -11,7 +11,7 @@ import contextlib
 import inspect
 import logging
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Generic, TypeVar
 
@@ -114,6 +114,8 @@ class ConnectionPool(Generic[T]):
         self._connections: dict[str, list[PooledConnection[T]]] = defaultdict(list)
         # Connections handed out by acquire(): id(connection) -> PooledConnection
         self._in_use: dict[int, PooledConnection[T]] = {}
+        # Calls to acquire() that have no connection yet: key -> number of calls
+        self._waiting: Counter[str] = Counter()
         self._lock = asyncio.Lock()
         self._semaphore = asyncio.Semaphore(max_connections)
 
@@ -191,11 +193,18 @@ class ConnectionPool(Generic[T]):
         if self._closed:
             raise ProxmoxConnectionError("Connection pool is closed")
 
-        await self._semaphore.acquire()
+        self._waiting[key] += 1
+        try:
+            await self._semaphore.acquire()
+            try:
+                pooled_conn = await self._take_idle(key)
+            except BaseException:
+                self._semaphore.release()
+                raise
+        finally:
+            self._waiting[key] -= 1
 
         try:
-            pooled_conn = await self._take_idle(key)
-
             if pooled_conn is None:
                 pooled_conn = PooledConnection(await factory(), key)
                 self._stats["total_created"] += 1
@@ -244,7 +253,7 @@ class ConnectionPool(Generic[T]):
         Give back a connection obtained with acquire().
 
         It is kept for later use, or closed if it was marked as unhealthy or if
-        enough connections are already waiting.
+        enough connections are already idle.
 
         Args:
             key: Connection key
@@ -264,7 +273,8 @@ class ConnectionPool(Generic[T]):
                 if (
                     not self._closed
                     and self._is_usable(pooled_conn)
-                    and len(connections) < self.max_keepalive
+                    # The waiting requests will take theirs as soon as they can run
+                    and len(connections) < self.max_keepalive + self._waiting[key]
                 ):
                     connections.append(pooled_conn)
                     logger.debug(f"Released connection {key} to pool")
