@@ -54,7 +54,6 @@ setup(
         "aiohttp>=3.9.0",
         "aiofiles>=23.0.0",
         "asyncssh>=2.14.0",
-        "orjson>=3.9.0",
     ],
     extras_require={
         "dev": [

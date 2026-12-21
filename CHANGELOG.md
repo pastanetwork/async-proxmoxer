@@ -1,3 +1,12 @@
+## 3.1.1 (2026-12-21)
+
+* Security (all): Replaced orjson with the standard library `json` module and removed it from the dependencies
+  - orjson has four unpatched vulnerabilities, up to and including 3.13.0: CVE-2026-111182, CVE-2026-111186, CVE-2026-111189, CVE-2026-120506
+  - `NaN`, `Infinity` and out-of-range floats in responses are still rejected
+  - Integers beyond 64 bits are now returned exactly instead of being rounded to a float
+  - `JsonSerializer.dumps()` no longer accepts `datetime`, `UUID` or dataclass values, and raises on `NaN` instead of writing `null`
+  - `HAS_ORJSON` is kept for compatibility and is always `False`
+
 ## 3.1.0 (2025-01-09)
 
 * Addition (https): Added `full_token_id` parameter to simplify API token authentication

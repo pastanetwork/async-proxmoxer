@@ -313,7 +313,7 @@ class SerializationError(ProxmoxError):
     """
     Exception raised when JSON serialization/deserialization fails.
 
-    Wraps errors from orjson or json libraries.
+    Wraps errors from the json library.
     """
 
     def __init__(

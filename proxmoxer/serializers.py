@@ -1,37 +1,49 @@
 """
 JSON serializers for Proxmoxer.
 
-Provides high-performance JSON parsing with orjson and fallback to
-standard library json.
+Uses the standard library json module only. orjson was dropped because of
+unpatched memory-safety and key-confusion vulnerabilities (CVE-2026-111182,
+CVE-2026-111186, CVE-2026-111189, CVE-2026-120506).
 """
 from __future__ import annotations
 
-import logging
-from typing import Any
+import json
+import math
+from typing import Any, NoReturn
 
 from .exceptions import SerializationError
 
-# Try to import orjson for performance, fallback to standard json
-try:
-    import orjson
-
-    HAS_ORJSON = True
-except ImportError:
-    import json
-
-    HAS_ORJSON = False
+# Kept so that existing imports do not break: orjson is never used anymore.
+HAS_ORJSON = False
 
 
-logger = logging.getLogger(__name__)
+def _reject_constant(name: str) -> NoReturn:
+    """Refuse NaN, Infinity and -Infinity, which json accepts by default."""
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def _parse_float(value: str) -> float:
+    """Parse a float, refusing numbers that overflow to infinity (1e999)."""
+    number = float(value)
+    if math.isinf(number):
+        raise ValueError(f"number out of range: {value[:32]}")
+    return number
+
+
+def _parse_json(content: bytes | str) -> Any:
+    """
+    Parse strict JSON.
+
+    Raises:
+        ValueError: If the content is not valid UTF-8 or not valid JSON
+    """
+    if isinstance(content, (bytes, bytearray)):
+        content = content.decode("utf-8")
+    return json.loads(content, parse_constant=_reject_constant, parse_float=_parse_float)
 
 
 class JsonSerializer:
-    """
-    JSON serializer with orjson support and standard json fallback.
-
-    Uses orjson when available for 3-5x faster parsing, falls back to
-    standard library json otherwise.
-    """
+    """JSON serializer based on the standard library json module."""
 
     def __init__(
         self,
@@ -53,11 +65,6 @@ class JsonSerializer:
             "application/json;charset=utf-8",
             "application/json;charset=UTF-8",
         )
-
-        if HAS_ORJSON:
-            logger.debug("Using orjson for JSON parsing")
-        else:
-            logger.debug("orjson not available, using standard json")
 
     @property
     def content_types(self) -> tuple[str, ...]:
@@ -83,13 +90,7 @@ class JsonSerializer:
             if not content:
                 return None
 
-            # Parse JSON
-            if HAS_ORJSON:
-                data = orjson.loads(content)
-            else:
-                if isinstance(content, bytes):
-                    content = content.decode("utf-8")
-                data = json.loads(content)
+            data = _parse_json(content)
 
             # Extract data key if requested
             if self.extract_data_key and isinstance(data, dict):
@@ -97,7 +98,7 @@ class JsonSerializer:
 
             return data
 
-        except (orjson.JSONDecodeError if HAS_ORJSON else json.JSONDecodeError) as e:
+        except ValueError as e:
             raise SerializationError(
                 f"Failed to parse JSON response: {e}",
                 data=content if "content" in locals() else None,
@@ -122,14 +123,14 @@ class JsonSerializer:
             SerializationError: If serialization fails
         """
         try:
-            if HAS_ORJSON:
-                # orjson returns bytes directly
-                return orjson.dumps(data)
-            else:
-                # Standard json returns str, encode to bytes
-                return json.dumps(data).encode("utf-8")
+            return json.dumps(
+                data,
+                ensure_ascii=False,
+                allow_nan=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
 
-        except (TypeError, ValueError) as e:
+        except (TypeError, ValueError, RecursionError) as e:
             raise SerializationError(
                 f"Failed to serialize data: {e}",
                 data=data,
@@ -201,16 +202,13 @@ class CommandJsonSerializer(JsonSerializer):
 
             # Try parsing as-is first
             try:
-                if HAS_ORJSON:
-                    data = orjson.loads(content)
-                else:
-                    data = json.loads(content)
+                data = _parse_json(content)
 
                 if self.extract_data_key and isinstance(data, dict):
                     return data.get("data", data)
                 return data
 
-            except (orjson.JSONDecodeError if HAS_ORJSON else json.JSONDecodeError):
+            except ValueError:
                 # Fall through to line-by-line parsing
                 pass
 
@@ -220,18 +218,13 @@ class CommandJsonSerializer(JsonSerializer):
             for i in range(len(lines)):
                 attempt = "\n".join(lines[i:])
                 try:
-                    if HAS_ORJSON:
-                        data = orjson.loads(attempt)
-                    else:
-                        data = json.loads(attempt)
+                    data = _parse_json(attempt)
 
                     if self.extract_data_key and isinstance(data, dict):
                         return data.get("data", data)
                     return data
 
-                except (
-                    orjson.JSONDecodeError if HAS_ORJSON else json.JSONDecodeError
-                ):
+                except ValueError:
                     continue
 
             # No valid JSON found
@@ -272,13 +265,7 @@ class ErrorSerializer(JsonSerializer):
             if not content:
                 return None
 
-            # Parse JSON
-            if HAS_ORJSON:
-                data = orjson.loads(content)
-            else:
-                if isinstance(content, bytes):
-                    content = content.decode("utf-8")
-                data = json.loads(content)
+            data = _parse_json(content)
 
             # Extract error information
             if isinstance(data, dict):

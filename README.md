@@ -11,7 +11,6 @@
 ## Features
 
 - **100% Async** - Full asyncio support with aiohttp
-- **Fast** - orjson integration (3-5x faster JSON)
 - **Retry Logic** - Automatic exponential backoff
 - **Connection Pooling** - Reusable connections
 - **Type Safe** - Complete type hints (mypy strict)
@@ -155,7 +154,6 @@ print(f"Task completed: {result['exitstatus']}")
 
 | Metric | Gain |
 |--------|------|
-| JSON parsing | 3-5x faster (orjson) |
 | Parallel requests | 10-25x faster |
 | Memory usage | 10x less (streaming) |
 | Connection reuse | 50% faster |
@@ -324,7 +322,7 @@ await fw.allow_https()
 - `core.py` - ProxmoxAPI & ProxmoxResource
 - `exceptions.py` - 12 exception types
 - `types.py` - TypedDict & Protocols
-- `serializers.py` - orjson + fallback
+- `serializers.py` - JSON (standard library)
 - `retry.py` - Retry logic
 - `pool.py` - Connection pooling
 
@@ -395,7 +393,7 @@ MIT License - see [LICENSE](LICENSE) file
 
 - **Original Author**: Oleg Butovich
 - **Async Migration**: Complete refactoring 2025
-- **Libraries**: aiohttp, orjson, asyncssh, aiofiles
+- **Libraries**: aiohttp, asyncssh, aiofiles
 
 ---
 
