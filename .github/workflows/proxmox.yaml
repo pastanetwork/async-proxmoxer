@@ -1,9 +1,14 @@
-# Trial: start Proxmox VE in a container and use the library against it
+# Tests against a real Proxmox VE, started in a container
 name: Proxmox
 
 on:
   push:
-    branches: [ci-proxmox]
+
+  pull_request:
+
+  # Once a week, to see a change of the image or of a dependency
+  schedule:
+    - cron: "0 5 * * 1"
 
   workflow_dispatch:
 
@@ -14,90 +19,63 @@ env:
   # Unofficial image of Proxmox VE, pinned so that it only changes on purpose
   IMAGE: dockurr/proxmox:9.3.1@sha256:cc20ad9c45a67eafe41da43cad5e9f2f91269b85cd28abba9697e408a80ed61e
   # Only for this throwaway container
-  PVE_PASSWORD: ci-password
+  PROXMOX_TEST_PASSWORD: ci-password
 
 jobs:
-  proxmox:
+  integration:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      PROXMOX_TEST_HOST: 127.0.0.1
+      PROXMOX_TEST_SSH_PORT: "2222"
+      PROXMOX_TEST_SSH_KEY: ${{ runner.temp }}/pve_key
+      PROXMOX_TEST_SSH_KNOWN_HOSTS: ${{ runner.temp }}/known_hosts
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-
-      - name: Download the image
-        run: time docker pull "$IMAGE"
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
       - name: Start Proxmox VE
-        # KVM is only needed to start virtual machines
+        # KVM is only needed to start virtual machines, which the tests never do
         run: |
+          ssh-keygen -q -t ed25519 -N "" -f "$PROXMOX_TEST_SSH_KEY"
           docker run -d --name pve --hostname pve --privileged \
-            -e PASSWORD="$PVE_PASSWORD" -e REQUIRE_KVM=N \
-            -p 8006:8006 --stop-timeout 120 "$IMAGE"
-          echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+            -e PASSWORD="$PROXMOX_TEST_PASSWORD" -e REQUIRE_KVM=N -e SSH=Y \
+            -v "$PROXMOX_TEST_SSH_KEY.pub:/run/ssh-imports/authorized_keys.in:ro" \
+            -p 8006:8006 -p 2222:22 --stop-timeout 120 "$IMAGE"
 
       - name: Install the package
-        run: pip install -e .
+        run: pip install -e .[dev]
 
-      - name: Wait for the API
+      - name: Wait for Proxmox VE
         run: |
           for _ in $(seq 120); do
             if curl -ksf -o /dev/null https://127.0.0.1:8006/api2/json/access/ticket \
-                --data-urlencode username=root@pam --data-urlencode password="$PVE_PASSWORD"; then
-              echo "API ready $(( $(date +%s) - STARTED )) s after the start"
-              exit 0
+                --data-urlencode username=root@pam \
+                --data-urlencode password="$PROXMOX_TEST_PASSWORD"; then
+              break
             fi
             sleep 5
           done
-          echo "The API did not answer in 10 minutes"
+          # The image does not always install the key: add it if it is missing
+          docker exec pve sh -c \
+            'grep -qxF "$1" /etc/pve/priv/authorized_keys || echo "$1" >> /etc/pve/priv/authorized_keys' \
+            sh "$(cat "$PROXMOX_TEST_SSH_KEY.pub")"
+          for _ in $(seq 30); do
+            ssh-keyscan -p 2222 127.0.0.1 > "$PROXMOX_TEST_SSH_KNOWN_HOSTS" 2> /dev/null
+            [ -s "$PROXMOX_TEST_SSH_KNOWN_HOSTS" ] && exit 0
+            sleep 2
+          done
+          echo "Proxmox VE did not answer in time"
           exit 1
 
-      - name: Read and write with the library
-        run: |
-          python - <<'EOF'
-          import asyncio
-          import os
-          import time
-
-          from proxmoxer import ProxmoxAPI
-          from proxmoxer.tools import Tasks
-
-
-          async def main():
-              start = time.monotonic()
-              async with await ProxmoxAPI.create(
-                  "127.0.0.1", user="root@pam", password=os.environ["PVE_PASSWORD"], verify_ssl=False
-              ) as pve:
-                  print("version:", await pve.version.get())
-                  nodes = [n["node"] for n in await pve.nodes.get()]
-                  print("nodes:", nodes)
-                  node = pve.nodes(nodes[0])
-
-                  # A virtual machine that is never started, so KVM is not needed
-                  upid = await node.qemu.post(vmid=100, name="ci", memory=512)
-                  print("VM created:", await Tasks.wait_for_task(pve, upid, timeout=120))
-                  vm = node.qemu(100)
-                  await vm.firewall.options.put(enable=1)
-                  await vm.firewall.rules.post(
-                      type="in", action="ACCEPT", proto="tcp", dport="22", enable=1
-                  )
-                  print("VM rules:", await vm.firewall.rules.get())
-                  print("VM firewall:", await vm.firewall.options.get())
-
-                  await pve.cluster.firewall.ipset.post(name="ci")
-                  await pve.cluster.firewall.ipset("ci").post(cidr="192.0.2.0/24")
-                  print("ipset:", await pve.cluster.firewall.ipset("ci").get())
-
-                  upid = await vm.delete()
-                  print("VM deleted:", await Tasks.wait_for_task(pve, upid, timeout=120))
-              print(f"done in {time.monotonic() - start:.1f} s")
-
-
-          asyncio.run(main())
-          EOF
+      - name: Run the tests
+        run: pytest tests/integration --no-cov
 
       - name: Logs of the container
-        if: always()
+        if: failure()
         run: docker logs pve 2>&1 | tail -n 150
