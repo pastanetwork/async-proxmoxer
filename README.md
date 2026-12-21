@@ -344,7 +344,9 @@ pre-commit run --all-files
 pytest
 ```
 
-The tests use local HTTPS and SSH servers, never a real Proxmox.
+The tests use local HTTPS and SSH servers. Those of `tests/integration` also run against a real
+Proxmox VE when `PROXMOX_TEST_HOST` is set: they change it, so use a throwaway one, as the CI does
+with a container. See [their conftest](tests/integration/conftest.py).
 
 ### New Version of Proxmox VE
 

@@ -1,0 +1,97 @@
+# Tests against a real Proxmox VE, started in a container
+name: Proxmox
+
+on:
+  push:
+
+  pull_request:
+
+  # Once a week, to see a change of the image or of a dependency
+  schedule:
+    - cron: "0 5 * * 1"
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Unofficial image of Proxmox VE, pinned so that it only changes on purpose
+  IMAGE: dockurr/proxmox:9.3.1@sha256:cc20ad9c45a67eafe41da43cad5e9f2f91269b85cd28abba9697e408a80ed61e
+  # Only for this throwaway container
+  PROXMOX_TEST_PASSWORD: ci-password
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PROXMOX_TEST_HOST: 127.0.0.1
+      PROXMOX_TEST_SSH_PORT: "2222"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Start Proxmox VE
+        # KVM is only needed to start virtual machines, which the tests never do
+        run: |
+          key="$RUNNER_TEMP/pve_key"
+          echo "PROXMOX_TEST_SSH_KEY=$key" >> "$GITHUB_ENV"
+          echo "PROXMOX_TEST_SSH_KNOWN_HOSTS=$RUNNER_TEMP/known_hosts" >> "$GITHUB_ENV"
+          ssh-keygen -q -t ed25519 -N "" -f "$key"
+          docker run -d --name pve --hostname pve --privileged \
+            -e PASSWORD="$PROXMOX_TEST_PASSWORD" -e REQUIRE_KVM=N -e SSH=Y \
+            -v "$key.pub:/run/ssh-imports/authorized_keys.in:ro" \
+            -p 8006:8006 -p 2222:22 --stop-timeout 120 "$IMAGE"
+
+      - name: Install the package
+        run: pip install -e .[dev]
+
+      - name: Wait for Proxmox VE
+        run: |
+          for _ in $(seq 120); do
+            if curl -ksf -o /dev/null https://127.0.0.1:8006/api2/json/access/ticket \
+                --data-urlencode username=root@pam \
+                --data-urlencode password="$PROXMOX_TEST_PASSWORD"; then
+              break
+            fi
+            sleep 5
+          done
+          # The image does not always install the key: add it if it is missing
+          docker exec pve sh -c \
+            'grep -qxF "$1" /etc/pve/priv/authorized_keys || echo "$1" >> /etc/pve/priv/authorized_keys' \
+            sh "$(cat "$PROXMOX_TEST_SSH_KEY.pub")"
+          for _ in $(seq 30); do
+            ssh-keyscan -p 2222 127.0.0.1 > "$PROXMOX_TEST_SSH_KNOWN_HOSTS" 2> /dev/null
+            [ -s "$PROXMOX_TEST_SSH_KNOWN_HOSTS" ] && exit 0
+            sleep 2
+          done
+          echo "Proxmox VE did not answer in time"
+          exit 1
+
+      - name: Run the tests
+        run: pytest tests/integration --no-cov -rs
+
+      - name: Run the tests of the local backend on the Proxmox host
+        run: |
+          # The host has Python but no pip: its packages are fetched here
+          version=$(docker exec pve python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+          pip install --target "$RUNNER_TEMP/site" --python-version "$version" --implementation cp \
+            --only-binary=:all: --platform manylinux2014_x86_64 --platform manylinux_2_28_x86_64 \
+            --platform manylinux_2_34_x86_64 \
+            "aiohttp>=3.11.0" "aiofiles>=23.0.0" "asyncssh>=2.14.0" "pytest>=8.0" "pytest-asyncio>=0.23.0"
+          docker exec pve mkdir -p /opt/ci/src
+          docker cp "$RUNNER_TEMP/site" pve:/opt/ci/site
+          for path in proxmoxer tests pytest.ini; do docker cp "$path" "pve:/opt/ci/src/$path"; done
+          docker exec -w /opt/ci/src -e PYTHONPATH=/opt/ci/site:/opt/ci/src -e PROXMOX_TEST_LOCAL=1 \
+            -e PROXMOX_TEST_HOST=127.0.0.1 -e PROXMOX_TEST_PASSWORD pve \
+            python3 -m pytest tests/integration/test_backends.py -k local -o addopts= -p no:cacheprovider -v
+
+      - name: Logs of the container
+        if: failure()
+        run: docker logs pve 2>&1 | tail -n 150

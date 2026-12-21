@@ -17,6 +17,8 @@ import os
 import platform
 import ssl
 import time
+import uuid
+from collections.abc import AsyncIterator
 from shlex import split as shell_split
 from typing import IO, Any
 from urllib.parse import urlencode
@@ -514,7 +516,7 @@ class ProxmoxHttpSession:
         body, body_headers = _encode_body(data)
         headers = {**body_headers, **(headers or {}), **await self.auth.get_headers(method)}
 
-        if isinstance(body, aiohttp.FormData):
+        if isinstance(body, MultipartBody):
             # The time to send a file depends on its size, not on the server
             kwargs.setdefault(
                 "timeout",
@@ -525,7 +527,7 @@ class ProxmoxHttpSession:
             method,
             url,
             params=params,
-            data=body,
+            data=body.stream() if isinstance(body, MultipartBody) else body,
             headers=headers,
             proxy=self._proxy,
             # Following a redirect would turn a POST into a GET
@@ -759,7 +761,84 @@ def split_file(value: Any) -> tuple[str, IO[bytes]] | None:
     return (os.path.basename(name) if isinstance(name, str) else "") or "upload", file_obj
 
 
-def _encode_body(data: dict[str, Any]) -> tuple[str | aiohttp.FormData | None, dict[str, str]]:
+# Fields of an upload, in the order that the API server of Proxmox reads them
+UPLOAD_FIELDS = ("content", "checksum-algorithm", "checksum")
+
+
+def _quote(value: str) -> str:
+    """Escape a name for a Content-Disposition header, as browsers do."""
+    return value.replace('"', "%22").replace("\r", "%0D").replace("\n", "%0A")
+
+
+class MultipartBody:
+    """
+    Body of an upload, written the way the API server of Proxmox reads it.
+
+    It parses the body itself, and is stricter than the standard: the fields come in the
+    order of UPLOAD_FIELDS, the file comes last, Content-Disposition is the first header
+    of its part, and the length is known in advance (no chunked encoding). The file is
+    read while it is sent, it does not have to fit in memory.
+    """
+
+    chunk_size = 1024 * 1024
+
+    def __init__(
+        self, fields: list[tuple[str, str]], files: list[tuple[str, str, IO[bytes]]]
+    ) -> None:
+        """
+        Prepare the body.
+
+        Args:
+            fields: Names and values of the fields
+            files: Names of the fields, names of the files and file objects, which are
+                sent from their current position
+        """
+        self.boundary = uuid.uuid4().hex
+        self._pieces: list[bytes | tuple[IO[bytes], int]] = []
+        for name, value in fields:
+            self._add_part(f'name="{_quote(name)}"', value.encode())
+        for name, filename, file_obj in files:
+            self._add_part(
+                f'name="{_quote(name)}"; filename="{_quote(filename)}"\r\n'
+                "Content-Type: application/octet-stream"
+            )
+            self._pieces.append((file_obj, get_file_size(file_obj) - file_obj.tell()))
+            self._pieces.append(b"\r\n")
+        self._pieces.append(f"--{self.boundary}--\r\n".encode())
+
+    def _add_part(self, disposition: str, value: bytes | None = None) -> None:
+        head = f"--{self.boundary}\r\nContent-Disposition: form-data; {disposition}\r\n\r\n"
+        self._pieces.append(head.encode() + (b"" if value is None else value + b"\r\n"))
+
+    @property
+    def size(self) -> int:
+        """Length of the body in bytes."""
+        return sum(len(p) if isinstance(p, bytes) else p[1] for p in self._pieces)
+
+    @property
+    def headers(self) -> dict[str, str]:
+        """Headers that describe the body."""
+        return {
+            "Content-Type": f"multipart/form-data; boundary={self.boundary}",
+            "Content-Length": str(self.size),
+        }
+
+    async def stream(self) -> AsyncIterator[bytes]:
+        """Produce the body, reading the files without blocking the event loop."""
+        for piece in self._pieces:
+            if isinstance(piece, bytes):
+                yield piece
+                continue
+            file_obj, left = piece
+            while left:
+                chunk = await asyncio.to_thread(file_obj.read, min(left, self.chunk_size))
+                if not chunk:
+                    raise OSError("The file got shorter while it was uploaded")
+                left -= len(chunk)
+                yield chunk
+
+
+def _encode_body(data: dict[str, Any]) -> tuple[str | MultipartBody | None, dict[str, str]]:
     """Encode the body of a request, and return it with its headers."""
     files = {k: file for k, v in data.items() if (file := split_file(v))}
 
@@ -771,15 +850,17 @@ def _encode_body(data: dict[str, Any]) -> tuple[str | aiohttp.FormData | None, d
             {"Content-Type": "application/x-www-form-urlencoded"},
         )
 
-    # Proxmox reads the fields up to the file: the file must come last
-    form = aiohttp.FormData()
-    for k, v in data.items():
-        if k not in files:
-            for item in v if isinstance(v, (list, tuple)) else [v]:
-                form.add_field(k, str(item))
-    for k, (filename, file_obj) in files.items():
-        form.add_field(k, file_obj, filename=filename, content_type="application/octet-stream")
-    return form, {}
+    names = sorted(
+        (k for k in data if k not in files),
+        key=lambda k: UPLOAD_FIELDS.index(k) if k in UPLOAD_FIELDS else len(UPLOAD_FIELDS),
+    )
+    fields = [
+        (k, str(item))
+        for k in names
+        for item in (data[k] if isinstance(data[k], (list, tuple)) else [data[k]])
+    ]
+    body = MultipartBody(fields, [(k, name, f) for k, (name, f) in files.items()])
+    return body, body.headers
 
 
 def get_file_size(file_obj: IO[bytes]) -> int:
