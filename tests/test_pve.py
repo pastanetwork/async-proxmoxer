@@ -9,7 +9,7 @@ import pytest
 
 from api_extraction import create_stub
 from api_extraction.conformity import SPEC_PATH
-from proxmoxer import PVE, ProxmoxAPI
+from proxmoxer import PVE
 
 SAMPLE = """\
 from typing import Any

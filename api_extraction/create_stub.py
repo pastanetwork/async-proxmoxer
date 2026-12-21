@@ -25,7 +25,7 @@ TYPES = {"boolean": "_Bool", "integer": "int", "number": "float", "string": "str
 # The specification describes the field of the form, not what it takes to fill it
 UPLOADED_FILES = {("/nodes/{node}/storage/{storage}/upload", "filename"): "_File"}
 
-HEADER = '''\
+HEADER = """\
 # Created by api_extraction/create_stub.py from the API of Proxmox VE {version}. Do not edit.
 #
 # The classes below, other than PVE, only exist for editors and type checkers: import them
@@ -39,7 +39,7 @@ from .core import ProxmoxAPI
 _Bool: TypeAlias = bool | Literal[0, 1]
 _File: TypeAlias = IO[bytes] | tuple[str, IO[bytes]]
 
-'''
+"""
 
 
 def get_parameters(operation: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
@@ -214,7 +214,9 @@ def create_stub(spec: dict[str, Any]) -> str:
         for segment in sorted(children[path]):
             child = names[f"{path}/{segment}"]
             if segment[0] == "{":
-                lines.append(f"    def __call__(self, {to_identifier(segment[1:-1])}: str | int) -> {child}: ...")
+                lines.append(
+                    f"    def __call__(self, {to_identifier(segment[1:-1])}: str | int) -> {child}: ..."
+                )
             else:
                 lines.append(f"    {python_segments.get(segment, segment)}: {child}")
         for method in METHODS:
