@@ -11,9 +11,9 @@ __copyright__ = "(c) Oleg Butovich 2013-2025"
 __license__ = "MIT"
 
 import asyncio
-import io
 import os
 import shutil
+from typing import IO
 
 from ..exceptions import SSHError
 from .command_base import CommandBaseBackend, CommandBaseSession
@@ -67,7 +67,7 @@ class LocalSession(CommandBaseSession):
             process.returncode or 0,
         )
 
-    async def upload_file_obj(self, file_obj: io.IOBase, remote_path: str) -> None:
+    async def upload_file_obj(self, file_obj: IO[bytes], remote_path: str) -> None:
         """
         Copy a file object to a path of this host.
 

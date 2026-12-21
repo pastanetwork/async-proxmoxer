@@ -2,3 +2,6 @@
 
 # Format code base with Black
 7a976de985fc7b71fdf31d3161f223eeaada38da
+
+# Format the code with ruff
+1328026bbba3797acf6240ea326cd4d2b1bcc7aa

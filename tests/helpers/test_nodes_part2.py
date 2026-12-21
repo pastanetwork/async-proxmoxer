@@ -5,6 +5,7 @@ Tests for Network, Certificates, APT, Subscription, and System operations.
 
 import pytest
 
+from proxmoxer import ResourceException
 from proxmoxer.helpers.nodes import (
     APTUpdate,
     Certificate,
@@ -453,13 +454,21 @@ class TestEdgeCases:
     async def test_get_vm_auto_detect_type(self, node_manager, sample_vm_data):
         """Test auto-detecting VM type."""
         # First try fails (not QEMU)
-        node_manager._node_api.qemu(100).status.current.get.side_effect = Exception("Not found")
+        node_manager._node_api.qemu(100).status.current.get.side_effect = ResourceException(
+            "Configuration file 'nodes/pve1/qemu-server/100.conf' does not exist", 500
+        )
         # Second try succeeds (LXC)
         node_manager._node_api.lxc(100).status.current.get.return_value = sample_vm_data
 
         result = await node_manager.get_vm(100, vm_type=None)
 
         assert result.type == "lxc"
+
+    async def test_get_vm_when_the_server_is_unreachable(self, node_manager):
+        """The type is only guessed from an answer of Proxmox."""
+        node_manager._node_api.qemu(100).status.current.get.side_effect = ConnectionError
+        with pytest.raises(ConnectionError):
+            await node_manager.get_vm(100)
 
     async def test_list_storage_content_with_filters(self, node_manager):
         """Test listing storage content with filters."""

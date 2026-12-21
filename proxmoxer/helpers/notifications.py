@@ -230,7 +230,7 @@ class NotificationManager:
             comment: Comment
             disable: Disable endpoint
         """
-        params = {"name": name}
+        params: dict[str, Any] = {"name": name}
         if mailto:
             params["mailto"] = mailto
         if mailto_user:
@@ -320,7 +320,7 @@ class NotificationManager:
             comment: Comment
             disable: Disable endpoint
         """
-        params = {"name": name, "server": server, "token": token}
+        params: dict[str, Any] = {"name": name, "server": server, "token": token}
         if comment:
             params["comment"] = comment
         if disable:
@@ -420,7 +420,7 @@ class NotificationManager:
             disable: Disable endpoint
             delete: Comma-separated list of properties to delete
         """
-        params = {}
+        params: dict[str, Any] = {}
         if server is not None:
             params["server"] = server
         if port is not None:
@@ -450,10 +450,7 @@ class NotificationManager:
             name: Endpoint name
             type: Endpoint type
         """
-        if isinstance(type, EndpointType):
-            type_str = type.value
-        else:
-            type_str = type
+        type_str = type.value if isinstance(type, EndpointType) else type
 
         if type_str == "smtp":
             await self.proxmox.cluster.notifications.endpoints.smtp(name).delete()
@@ -525,7 +522,7 @@ class NotificationManager:
             comment: Comment
             disable: Disable matcher
         """
-        params = {"name": name, "target": target, "mode": mode}
+        params: dict[str, Any] = {"name": name, "target": target, "mode": mode}
         if match_field:
             params["match-field"] = match_field
         if match_severity:
@@ -570,7 +567,7 @@ class NotificationManager:
             disable: Disable matcher
             delete: Comma-separated list of properties to delete
         """
-        params = {}
+        params: dict[str, Any] = {}
         if target is not None:
             params["target"] = target
         if mode is not None:

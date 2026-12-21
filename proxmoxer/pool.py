@@ -418,7 +418,7 @@ def create_pool_from_config(config: PoolConfig) -> ConnectionPool[Any]:
 
 
 __all__ = [
-    "PooledConnection",
     "ConnectionPool",
+    "PooledConnection",
     "create_pool_from_config",
 ]

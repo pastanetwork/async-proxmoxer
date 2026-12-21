@@ -11,11 +11,10 @@ __copyright__ = "(c) Oleg Butovich 2013-2025"
 __license__ = "MIT"
 
 import asyncio
-import io
 import logging
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import asyncssh
 
@@ -215,7 +214,7 @@ class SSHSession(CommandBaseSession):
 
         return str(result.stdout or ""), str(result.stderr or ""), result.exit_status or 0
 
-    async def upload_file_obj(self, file_obj: io.IOBase, remote_path: str) -> None:
+    async def upload_file_obj(self, file_obj: IO[bytes], remote_path: str) -> None:
         """
         Copy a file object to the remote host with SFTP.
 
@@ -258,6 +257,7 @@ class Backend(CommandBaseBackend):
     """
 
     name = "ssh"
+    _session: SSHSession
 
     def __init__(
         self,

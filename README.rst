@@ -59,9 +59,7 @@ The first thing to do is import the proxmoxer library and create ProxmoxAPI inst
 
     from proxmoxer import ProxmoxAPI
 
-    proxmox = ProxmoxAPI(
-        "proxmox_host", user="admin@pam", password="secret_word", verify_ssl=False
-    )
+    proxmox = ProxmoxAPI("proxmox_host", user="admin@pam", password="secret_word", verify_ssl=False)
 
 This will connect by default to PVE through the 'https' backend.
 

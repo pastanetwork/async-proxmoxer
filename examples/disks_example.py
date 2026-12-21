@@ -89,9 +89,9 @@ async def main():
     # FIND DISK BY SERIAL
     print("\n[7] FIND DISK BY SERIAL")
     print("-" * 60)
-    disk = await disks.get_disk_by_serial("WD-SERIAL123")
-    if disk:
-        print(f"Found disk: {disk.devpath} - {disk.model}")
+    found = await disks.get_disk_by_serial("WD-SERIAL123")
+    if found:
+        print(f"Found disk: {found.devpath} - {found.model}")
     else:
         print("Disk not found")
 

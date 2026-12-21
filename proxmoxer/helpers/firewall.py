@@ -145,11 +145,13 @@ class NodeFirewallOptions:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> NodeFirewallOptions:
         """Create NodeFirewallOptions from API response."""
-        options = {f.name: data[f.name] for f in fields(cls) if f.name in data}
-        # Proxmox writes booleans as 0 or 1
-        return cls(
-            **{k: bool(v) if "bool" in cls.__annotations__[k] else v for k, v in options.items()}
-        )
+        options: dict[str, Any] = {}
+        for field in fields(cls):
+            if field.name in data:
+                value = data[field.name]
+                # Proxmox writes booleans as 0 or 1
+                options[field.name] = bool(value) if "bool" in str(field.type) else value
+        return cls(**options)
 
 
 @dataclass

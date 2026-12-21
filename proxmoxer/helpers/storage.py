@@ -126,7 +126,7 @@ class StorageManager:
         Returns:
             List of Storage objects
         """
-        params = {}
+        params: dict[str, Any] = {}
         if type:
             if isinstance(type, StorageType):
                 params["type"] = type.value
@@ -164,7 +164,7 @@ class StorageManager:
             type: Storage type
             **config: Storage-specific configuration parameters
         """
-        params = {"storage": storage}
+        params: dict[str, Any] = {"storage": storage}
         if isinstance(type, StorageType):
             params["type"] = type.value
         else:
@@ -197,7 +197,7 @@ class StorageManager:
             prune_backups: Prune settings
             options: NFS mount options
         """
-        params = {
+        params: dict[str, Any] = {
             "storage": storage,
             "type": "nfs",
             "server": server,
@@ -243,7 +243,7 @@ class StorageManager:
             maxfiles: Deprecated, use prune_backups (maxfiles=3 is keep-last=3)
             prune_backups: Prune settings
         """
-        params = {
+        params: dict[str, Any] = {
             "storage": storage,
             "type": "cifs",
             "server": server,
@@ -287,7 +287,7 @@ class StorageManager:
             prune_backups: Prune settings
             shared: Shared storage
         """
-        params = {"storage": storage, "type": "dir", "path": path}
+        params: dict[str, Any] = {"storage": storage, "type": "dir", "path": path}
         if content:
             content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
@@ -318,7 +318,7 @@ class StorageManager:
             nodes: Comma-separated list of nodes
             shared: Shared storage
         """
-        params = {"storage": storage, "type": "lvm", "vgname": vgname}
+        params: dict[str, Any] = {"storage": storage, "type": "lvm", "vgname": vgname}
         if content:
             content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
@@ -347,7 +347,7 @@ class StorageManager:
             content: Content types
             nodes: Comma-separated list of nodes
         """
-        params = {
+        params: dict[str, Any] = {
             "storage": storage,
             "type": "lvmthin",
             "vgname": vgname,
@@ -381,7 +381,7 @@ class StorageManager:
             sparse: Use sparse volumes
             blocksize: Block size (4k, 8k, 16k, etc.)
         """
-        params = {"storage": storage, "type": "zfspool", "pool": pool}
+        params: dict[str, Any] = {"storage": storage, "type": "zfspool", "pool": pool}
         if content:
             content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
@@ -416,7 +416,7 @@ class StorageManager:
             nodes: Comma-separated list of nodes
             krbd: Use krbd (kernel RBD)
         """
-        params = {
+        params: dict[str, Any] = {
             "storage": storage,
             "type": "rbd",
             "pool": pool,
@@ -462,7 +462,7 @@ class StorageManager:
             maxfiles: Deprecated, use prune_backups (maxfiles=3 is keep-last=3)
             prune_backups: Prune settings
         """
-        params = {
+        params: dict[str, Any] = {
             "storage": storage,
             "type": "pbs",
             "server": server,
@@ -507,7 +507,7 @@ class StorageManager:
             delete: List of settings to delete
             **other_config: Other storage-specific parameters
         """
-        params = {}
+        params: dict[str, Any] = {}
         if enabled is not None:
             params["disable"] = 0 if enabled else 1
         if content is not None:

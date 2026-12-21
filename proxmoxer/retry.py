@@ -402,11 +402,11 @@ CONSERVATIVE_STRATEGY = RetryStrategy(
 
 
 __all__ = [
+    "AGGRESSIVE_STRATEGY",
+    "CONSERVATIVE_STRATEGY",
+    "DEFAULT_STRATEGY",
+    "RetryContext",
     "RetryStrategy",
     "retry_async",
     "retry_call",
-    "RetryContext",
-    "DEFAULT_STRATEGY",
-    "AGGRESSIVE_STRATEGY",
-    "CONSERVATIVE_STRATEGY",
 ]

@@ -429,7 +429,7 @@ def find_checksum(content: str, filename: str, info: ChecksumInfo) -> str | None
 
 
 __all__ = [
-    "Files",
     "ChecksumInfo",
+    "Files",
     "SupportedChecksums",
 ]

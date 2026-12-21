@@ -289,7 +289,7 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {"network": network, "size": size, "min_size": min_size}
+        params: dict[str, Any] = {"network": network, "size": size, "min_size": min_size}
         if cluster_network:
             params["cluster-network"] = cluster_network
 
@@ -305,7 +305,7 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {}
+        params: dict[str, Any] = {}
         if service:
             params["service"] = service
 
@@ -321,7 +321,7 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {}
+        params: dict[str, Any] = {}
         if service:
             params["service"] = service
 
@@ -372,7 +372,7 @@ class CephManager:
         Returns:
             Task ID (UPID)
         """
-        params = {"dev": device}
+        params: dict[str, Any] = {"dev": device}
         if db_device:
             params["db_dev"] = db_device
         if wal_device:
@@ -395,7 +395,7 @@ class CephManager:
         Returns:
             Task ID (UPID)
         """
-        params = {}
+        params: dict[str, Any] = {}
         if cleanup:
             params["cleanup"] = 1
 
@@ -440,7 +440,7 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {}
+        params: dict[str, Any] = {}
         if mon_address:
             params["mon-address"] = mon_address
 
@@ -511,7 +511,7 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {}
+        params: dict[str, Any] = {}
         if hotstandby:
             params["hotstandby"] = 1
 
@@ -580,7 +580,7 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {
+        params: dict[str, Any] = {
             "name": name,
             "size": size,
             "min_size": min_size,
@@ -618,7 +618,7 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {}
+        params: dict[str, Any] = {}
         if size is not None:
             params["size"] = size
         if min_size is not None:
@@ -643,7 +643,7 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {}
+        params: dict[str, Any] = {}
         if force:
             params["force"] = 1
 
@@ -677,7 +677,7 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {"pg_num": pg_num}
+        params: dict[str, Any] = {"pg_num": pg_num}
         if add_storage:
             params["add-storage"] = 1
 

@@ -12,14 +12,13 @@ __copyright__ = "(c) Oleg Butovich 2013-2025"
 __license__ = "MIT"
 
 import contextlib
-import io
 import logging
 import platform
 import re
 import secrets
 from shlex import join as shell_join
 from shlex import split as shell_split
-from typing import Any
+from typing import IO, Any
 from urllib.parse import unquote
 
 from ..core import SERVICES
@@ -119,7 +118,7 @@ class CommandBaseSession:
         """
         raise NotImplementedError()
 
-    async def upload_file_obj(self, file_obj: io.IOBase, remote_path: str) -> None:
+    async def upload_file_obj(self, file_obj: IO[bytes], remote_path: str) -> None:
         """
         Copy a file object to a path of the Proxmox host.
 
@@ -210,7 +209,7 @@ class CommandBaseSession:
         return response
 
     async def _upload(
-        self, method: str, url: str, options: dict[str, Any], filename: str, file_obj: io.IOBase
+        self, method: str, url: str, options: dict[str, Any], filename: str, file_obj: IO[bytes]
     ) -> CommandResponse:
         """Copy the file to the host, then let Proxmox move it to its storage."""
         # Proxmox refuses any other name

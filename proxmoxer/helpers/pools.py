@@ -115,7 +115,7 @@ class PoolManager:
             poolid: Pool ID
             comment: Pool description
         """
-        params = {"poolid": poolid}
+        params: dict[str, Any] = {"poolid": poolid}
         if comment:
             params["comment"] = comment
 
@@ -213,7 +213,7 @@ class PoolManager:
         """
         await self.proxmox.pools(poolid).put(storage=storage, delete=1)
 
-    async def get_pool_members(self, poolid: str) -> dict[str, list[Any]]:
+    async def get_pool_members(self, poolid: str) -> dict[str, list[PoolMember]]:
         """
         Get pool members organized by type.
 
@@ -224,7 +224,7 @@ class PoolManager:
             Dict with 'vms', 'storage', etc. as keys
         """
         pool = await self.get_pool(poolid)
-        members: dict[str, list[Any]] = {"vms": [], "storage": []}
+        members: dict[str, list[PoolMember]] = {"vms": [], "storage": []}
 
         if pool.members:
             for member in pool.members:

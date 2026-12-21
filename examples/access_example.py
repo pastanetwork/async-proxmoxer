@@ -231,7 +231,7 @@ async def main():
     print("  WARNING:Save this token! It won't be shown again!")
 
     # Create another token without privilege separation
-    token_info2 = await access.create_token(
+    await access.create_token(
         userid="john.doe@pve",
         tokenid="monitoring",
         comment="Monitoring system token",

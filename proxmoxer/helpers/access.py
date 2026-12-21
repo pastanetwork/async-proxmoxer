@@ -208,7 +208,7 @@ class AccessManager:
         Returns:
             List of User objects
         """
-        params = {}
+        params: dict[str, Any] = {}
         if enabled is not None:
             params["enabled"] = 1 if enabled else 0
 
@@ -256,7 +256,7 @@ class AccessManager:
             comment: Comment
             keys: Keys for ssh-key based authentication
         """
-        params = {"userid": userid}
+        params: dict[str, Any] = {"userid": userid}
         if password:
             params["password"] = password
         if email:
@@ -304,7 +304,7 @@ class AccessManager:
             comment: Comment
             keys: Keys for ssh-key based authentication
         """
-        params = {}
+        params: dict[str, Any] = {}
         if email is not None:
             params["email"] = email
         if firstname is not None:
@@ -375,7 +375,7 @@ class AccessManager:
             groupid: Group ID
             comment: Comment
         """
-        params = {"groupid": groupid}
+        params: dict[str, Any] = {"groupid": groupid}
         if comment:
             params["comment"] = comment
         await self.proxmox.access.groups.post(**params)
@@ -388,7 +388,7 @@ class AccessManager:
             groupid: Group ID
             comment: Comment
         """
-        params = {}
+        params: dict[str, Any] = {}
         if comment is not None:
             params["comment"] = comment
         await self.proxmox.access.groups(groupid).put(**params)
@@ -435,7 +435,7 @@ class AccessManager:
             roleid: Role ID
             privs: List of privileges
         """
-        params = {"roleid": roleid}
+        params: dict[str, Any] = {"roleid": roleid}
         if privs:
             params["privs"] = ",".join(privs)
         await self.proxmox.access.roles.post(**params)
@@ -451,7 +451,7 @@ class AccessManager:
             privs: List of privileges
             append: Append privileges instead of replacing
         """
-        params = {}
+        params: dict[str, Any] = {}
         if privs is not None:
             params["privs"] = ",".join(privs)
         if append:
@@ -498,7 +498,7 @@ class AccessManager:
             propagate: Allow to propagate (inherit) permissions
             delete: Remove permissions instead of adding
         """
-        params = {"path": path, "roles": ",".join(roles)}
+        params: dict[str, Any] = {"path": path, "roles": ",".join(roles)}
         if users:
             params["users"] = ",".join(users)
         if groups:
@@ -597,7 +597,7 @@ class AccessManager:
             expire: Expiration date (UNIX timestamp)
             privsep: Privilege separation
         """
-        params = {}
+        params: dict[str, Any] = {}
         if comment is not None:
             params["comment"] = comment
         if expire is not None:
@@ -630,7 +630,7 @@ class AccessManager:
         Returns:
             Dict of permissions
         """
-        params = {}
+        params: dict[str, Any] = {}
         if userid:
             params["userid"] = userid
         if path:

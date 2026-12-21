@@ -37,7 +37,7 @@ async def example_basic_usage():
     """Example 1: Basic API usage."""
     print("\n=== Example 1: Basic Usage ===\n")
 
-    async with ProxmoxAPI.create(
+    async with await ProxmoxAPI.create(
         host=PROXMOX_HOST,
         user=PROXMOX_USER,
         password=PROXMOX_PASSWORD,
@@ -65,7 +65,7 @@ async def example_concurrent_requests():
     """Example 2: Concurrent API requests for better performance."""
     print("\n=== Example 2: Concurrent Requests ===\n")
 
-    async with ProxmoxAPI.create(
+    async with await ProxmoxAPI.create(
         host=PROXMOX_HOST,
         user=PROXMOX_USER,
         password=PROXMOX_PASSWORD,
@@ -82,7 +82,7 @@ async def example_concurrent_requests():
         statuses = await asyncio.gather(*tasks)
 
         # Display results
-        for node, status in zip(nodes, statuses):
+        for node, status in zip(nodes, statuses, strict=True):
             print(f"\n{node['node']}:")
             print(f"  CPU: {status.get('cpu', 0) * 100:.1f}%")
             print(f"  Memory: {status['memory']['used'] / status['memory']['total'] * 100:.1f}%")
@@ -93,7 +93,7 @@ async def example_vm_operations():
     """Example 3: VM management operations."""
     print("\n=== Example 3: VM Operations ===\n")
 
-    async with ProxmoxAPI.create(
+    async with await ProxmoxAPI.create(
         host=PROXMOX_HOST,
         user=PROXMOX_USER,
         password=PROXMOX_PASSWORD,
@@ -125,7 +125,7 @@ async def example_create_vm():
     """Example 4: Create a new VM."""
     print("\n=== Example 4: Create VM ===\n")
 
-    async with ProxmoxAPI.create(
+    async with await ProxmoxAPI.create(
         host=PROXMOX_HOST,
         user=PROXMOX_USER,
         password=PROXMOX_PASSWORD,
@@ -169,7 +169,7 @@ async def example_storage_operations():
     """Example 5: Storage operations."""
     print("\n=== Example 5: Storage Operations ===\n")
 
-    async with ProxmoxAPI.create(
+    async with await ProxmoxAPI.create(
         host=PROXMOX_HOST,
         user=PROXMOX_USER,
         password=PROXMOX_PASSWORD,
@@ -210,7 +210,7 @@ async def example_with_retry():
         print("  Attempting to fetch nodes...")
         return await proxmox.nodes.get()
 
-    async with ProxmoxAPI.create(
+    async with await ProxmoxAPI.create(
         host=PROXMOX_HOST,
         user=PROXMOX_USER,
         password=PROXMOX_PASSWORD,
@@ -228,7 +228,7 @@ async def example_error_handling():
     print("\n=== Example 7: Error Handling ===\n")
 
     try:
-        async with ProxmoxAPI.create(
+        async with await ProxmoxAPI.create(
             host=PROXMOX_HOST,
             user=PROXMOX_USER,
             password="wrong_password",  # Intentional error
@@ -255,7 +255,7 @@ async def example_batch_operations():
     """Example 8: Batch operations on multiple VMs."""
     print("\n=== Example 8: Batch Operations ===\n")
 
-    async with ProxmoxAPI.create(
+    async with await ProxmoxAPI.create(
         host=PROXMOX_HOST,
         user=PROXMOX_USER,
         password=PROXMOX_PASSWORD,
@@ -279,8 +279,8 @@ async def example_batch_operations():
 
         # Process results
         print("\nVM Status Summary:")
-        for vm, status in zip(vms, statuses):
-            if isinstance(status, Exception):
+        for vm, status in zip(vms, statuses, strict=True):
+            if isinstance(status, BaseException):
                 print(f"  VM {vm['vmid']}: Error - {status}")
             else:
                 cpu = status.get("cpu", 0) * 100
@@ -300,7 +300,7 @@ async def example_api_token_auth():
     print("\n=== Example 9: API Token Authentication ===\n")
 
     # Method 1: Separate user and token_name
-    # async with ProxmoxAPI.create(
+    # async with await ProxmoxAPI.create(
     #     host=PROXMOX_HOST,
     #     user=PROXMOX_USER,
     #     token_name="my-token",
@@ -311,7 +311,7 @@ async def example_api_token_auth():
     #     print(f"Connected with API token: {version['version']}")
 
     # Method 2: Full token ID (more convenient - recommended)
-    # async with ProxmoxAPI.create(
+    # async with await ProxmoxAPI.create(
     #     host=PROXMOX_HOST,
     #     full_token_id="root@pam!my-token",
     #     token_value="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",

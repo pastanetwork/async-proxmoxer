@@ -459,16 +459,16 @@ class TaskError(ProxmoxError):
 
 # Export all exceptions
 __all__ = [
+    "AuthenticationError",
+    "ConfigurationError",
+    "ConnectionError",
+    "FileOperationError",
     "ProxmoxError",
     "ResourceException",
-    "AuthenticationError",
-    "ConnectionError",
-    "TimeoutError",
     "RetryExhaustedError",
-    "ValidationError",
-    "ConfigurationError",
-    "SerializationError",
     "SSHError",
-    "FileOperationError",
+    "SerializationError",
     "TaskError",
+    "TimeoutError",
+    "ValidationError",
 ]

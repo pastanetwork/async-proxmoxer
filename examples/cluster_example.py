@@ -239,12 +239,12 @@ async def main():
     # List replication jobs
     repl_jobs = await cluster.list_replication_jobs()
     print(f"\nReplication Jobs: {len(repl_jobs)}")
-    for job in repl_jobs:
-        print(f"  - {job.id}")
-        print(f"    Target: {job.target}")
-        print(f"    Schedule: {job.schedule}")
-        if job.rate:
-            print(f"    Rate limit: {job.rate} mbps")
+    for replication in repl_jobs:
+        print(f"  - {replication.id}")
+        print(f"    Target: {replication.target}")
+        print(f"    Schedule: {replication.schedule}")
+        if replication.rate:
+            print(f"    Rate limit: {replication.rate} mbps")
 
     # Update replication job
     print("\n[Update Replication Job]")

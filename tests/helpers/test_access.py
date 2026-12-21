@@ -43,7 +43,7 @@ class TestUserManagement:
         """Test listing users with filters."""
         access_manager.proxmox.access.users.get.return_value = [sample_user_data]
 
-        result = await access_manager.list_users(enabled=True)
+        await access_manager.list_users(enabled=True)
 
         access_manager.proxmox.access.users.get.assert_called_once_with(enabled=1)
 

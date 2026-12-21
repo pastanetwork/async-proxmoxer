@@ -355,9 +355,9 @@ def main() -> None:
 
     # Imported here: needs proxmoxer, which the conversion does not
     sys.path.insert(0, str(OUTPUT_DIR.parent))
-    from api_extraction import conformity
+    from api_extraction.conformity import create_report
 
-    REPORT_PATH.write_text(conformity.create_report(spec), encoding="utf-8", newline="\n")
+    REPORT_PATH.write_text(create_report(spec), encoding="utf-8", newline="\n")
     print(f"{REPORT_PATH.name}: done")
 
 

@@ -17,7 +17,7 @@ import logging
 import posixpath
 from enum import Enum
 from http import client as httplib
-from typing import Any
+from typing import IO, Any, TypeVar, cast
 from urllib import parse as urlparse
 
 from .exceptions import (
@@ -39,7 +39,9 @@ ANYEVENT_HTTP_STATUS_CODES = {
     599: "Other, usually nonretryable, errors (garbled URL etc.)",
 }
 
-SERVICES = {
+_ApiT = TypeVar("_ApiT", bound="ProxmoxAPI")
+
+SERVICES: dict[str, dict[str, Any]] = {
     "PVE": {
         "supported_backends": ["local", "https", "ssh"],
         "supported_https_auths": ["password", "token"],
@@ -85,7 +87,7 @@ def _safe_segments(value: Any) -> list[str]:
     return value.replace("?", "%3F").replace("#", "%23").split("/")
 
 
-def as_file(value: Any) -> io.IOBase | None:
+def as_file(value: Any) -> IO[bytes] | None:
     """
     Get the file object that a value holds.
 
@@ -96,7 +98,7 @@ def as_file(value: Any) -> io.IOBase | None:
         File object, or None if the value is not a file
     """
     file_obj = value if isinstance(value, io.IOBase) else getattr(value, "file", None)
-    return file_obj if isinstance(file_obj, io.IOBase) else None
+    return cast("IO[bytes]", file_obj) if isinstance(file_obj, io.IOBase) else None
 
 
 def _api_value(value: Any) -> Any:
@@ -403,14 +405,14 @@ class ProxmoxAPI(ProxmoxResource):
         }
 
     @classmethod
-    async def create(
-        cls,
+    async def create(  # type: ignore[override]
+        cls: type[_ApiT],
         host: str | None = None,
         *,
         backend: str = "https",
         service: ServiceType = "PVE",
         **kwargs: Any,
-    ) -> ProxmoxAPI:
+    ) -> _ApiT:
         """
         Create and initialize ProxmoxAPI instance.
 
@@ -488,7 +490,7 @@ class ProxmoxAPI(ProxmoxResource):
         dest = getattr(self._backend, "target", self._store.get("base_url"))
         return f"ProxmoxAPI ({self._backend_name} backend for {dest})"
 
-    async def __aenter__(self) -> ProxmoxAPI:
+    async def __aenter__(self: _ApiT) -> _ApiT:
         """Async context manager entry."""
         return self
 
@@ -526,8 +528,8 @@ class ProxmoxAPI(ProxmoxResource):
 
 
 __all__ = [
-    "ProxmoxResource",
-    "ProxmoxAPI",
-    "SERVICES",
     "ANYEVENT_HTTP_STATUS_CODES",
+    "SERVICES",
+    "ProxmoxAPI",
+    "ProxmoxResource",
 ]

@@ -309,11 +309,8 @@ class TasksHelper:
             for wait in waits:
                 wait.cancel()
 
-        if not raise_on_error:
-            # Filter out exceptions
-            return [t for t in tasks if isinstance(t, Task)]
-
-        return tasks
+        # Without raise_on_error, the failures are in the list
+        return [t for t in tasks if isinstance(t, Task)]
 
     async def get_task_result(
         self,
@@ -406,7 +403,7 @@ class TasksHelper:
         Returns:
             List of Task objects
         """
-        params = {}
+        params: dict[str, Any] = {}
         if vmid:
             params["vmid"] = vmid
         if errors:

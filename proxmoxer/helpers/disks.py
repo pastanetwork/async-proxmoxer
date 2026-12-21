@@ -204,7 +204,7 @@ class DiskManager:
         Returns:
             List of Disk objects
         """
-        params = {}
+        params: dict[str, Any] = {}
         if include_partitions:
             params["include-partitions"] = 1
         if skipsmart:
@@ -226,7 +226,7 @@ class DiskManager:
         Returns:
             SMARTInfo object
         """
-        params = {"disk": disk}
+        params: dict[str, Any] = {"disk": disk}
         if healthonly:
             params["healthonly"] = 1
 
@@ -274,7 +274,7 @@ class DiskManager:
         Returns:
             Success message
         """
-        params = {"name": name, "device": device}
+        params: dict[str, Any] = {"name": name, "device": device}
         if add_storage:
             params["add_storage"] = 1
 
@@ -288,7 +288,7 @@ class DiskManager:
             name: Volume group name
             cleanup_disks: Cleanup disks
         """
-        params = {}
+        params: dict[str, Any] = {}
         if cleanup_disks:
             params["cleanup-disks"] = 1
 
@@ -321,7 +321,7 @@ class DiskManager:
         Returns:
             Success message
         """
-        params = {"name": name, "device": device}
+        params: dict[str, Any] = {"name": name, "device": device}
         if add_storage:
             params["add_storage"] = 1
 
@@ -338,7 +338,7 @@ class DiskManager:
             volume_group: Volume group name
             cleanup_disks: Cleanup disks
         """
-        params = {"volume-group": volume_group}
+        params: dict[str, Any] = {"volume-group": volume_group}
         if cleanup_disks:
             params["cleanup-disks"] = 1
 
@@ -391,7 +391,7 @@ class DiskManager:
         Returns:
             Success message
         """
-        params = {
+        params: dict[str, Any] = {
             "name": name,
             "devices": devices,
             "raidlevel": raidlevel,
@@ -412,7 +412,7 @@ class DiskManager:
             name: Pool name
             cleanup_disks: Cleanup disks
         """
-        params = {}
+        params: dict[str, Any] = {}
         if cleanup_disks:
             params["cleanup-disks"] = 1
 
@@ -448,7 +448,7 @@ class DiskManager:
         Returns:
             Success message
         """
-        params = {"name": name, "device": device, "filesystem": filesystem}
+        params: dict[str, Any] = {"name": name, "device": device, "filesystem": filesystem}
         if add_storage:
             params["add_storage"] = 1
 
@@ -462,7 +462,7 @@ class DiskManager:
             name: Directory name
             cleanup_disks: Cleanup disks
         """
-        params = {}
+        params: dict[str, Any] = {}
         if cleanup_disks:
             params["cleanup-disks"] = 1
 

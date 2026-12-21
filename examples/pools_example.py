@@ -7,7 +7,7 @@ VMs, containers, and storage.
 
 import asyncio
 
-from proxmoxer import ProxmoxAPI
+from proxmoxer import ProxmoxAPI, ResourceException
 from proxmoxer.helpers import PoolManager
 
 
@@ -121,18 +121,18 @@ async def main():
     if pool.members:
         print(f"Members: {len(pool.members)}")
         for member in pool.members[:5]:
-            print(f"  - {member.get('type', 'N/A')}: {member.get('id', 'N/A')}")
+            print(f"  - {member.type}: {member.id}")
 
     # Get organized members
     print("\n[Organized Members]")
     members = await pool_mgr.get_pool_members("production")
     print(f"VMs: {len(members['vms'])}")
     for vm in members["vms"]:
-        print(f"  - VM {vm.get('vmid', 'N/A')}: {vm.get('name', 'N/A')}")
+        print(f"  - VM {vm.vmid} on {vm.node}")
 
     print(f"\nStorage: {len(members['storage'])}")
     for storage in members["storage"]:
-        print(f"  - {storage.get('storage', 'N/A')}")
+        print(f"  - {storage.storage}")
 
     # ========================================
     # 6. UPDATE POOL
@@ -212,8 +212,8 @@ async def main():
             members = await pool_mgr.get_pool_members(pool.poolid)
             print(f"    VMs: {len(members['vms'])}")
             print(f"    Storage: {len(members['storage'])}")
-        except:
-            pass
+        except ResourceException as e:
+            print(f"    Could not read the members: {e}")
 
     # ========================================
     # 10. CLEANUP (OPTIONAL)

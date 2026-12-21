@@ -12,14 +12,13 @@ __copyright__ = "(c) Oleg Butovich 2013-2024"
 __license__ = "MIT"
 
 import asyncio
-import io
 import logging
 import os
 import platform
 import ssl
 import time
 from shlex import split as shell_split
-from typing import Any
+from typing import IO, Any
 from urllib.parse import urlencode
 
 import aiohttp
@@ -736,7 +735,7 @@ def _can_retry(method: str, error: Exception) -> bool:
     )
 
 
-def split_file(value: Any) -> tuple[str, io.IOBase] | None:
+def split_file(value: Any) -> tuple[str, IO[bytes]] | None:
     """
     Get the name and the file object of a value to upload.
 
@@ -783,7 +782,7 @@ def _encode_body(data: dict[str, Any]) -> tuple[str | aiohttp.FormData | None, d
     return form, {}
 
 
-def get_file_size(file_obj: io.IOBase) -> int:
+def get_file_size(file_obj: IO[bytes]) -> int:
     """
     Get total size of file object without changing cursor position.
 

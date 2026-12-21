@@ -263,7 +263,9 @@ class UploadProgress(TypedDict):
 PathSegment = str | int
 PathSegments = tuple[PathSegment, ...]
 RequestParams = dict[str, Any]
-ResponseData = dict[str, Any] | list[Any] | str | int | float | bool | None
+# Decoded JSON. Its shape depends on the endpoint, so a union of all of them would have to be
+# narrowed after every request.
+ResponseData = Any
 
 
 __all__ = [

@@ -245,7 +245,7 @@ def create_argument(name: str, hint: Any, choice: int) -> Any:
         return ARGUMENTS[name]
     if is_class and dataclasses.is_dataclass(hint):
         hints = typing.get_type_hints(hint)
-        return hint(
+        return typing.cast("type[Any]", hint)(
             **{
                 f.name: create_argument(f.name, hints[f.name], choice)
                 for f in dataclasses.fields(hint)
@@ -346,7 +346,7 @@ async def _record(schema: Schema, helper: tuple[str, type, str]) -> Recording:
                     base_url="", session=session, serializer=get_serializer("https")
                 )
                 instance = cls(
-                    resource, **create_arguments(cls.__init__, choice, all_arguments=True)
+                    resource, **create_arguments(vars(cls)["__init__"], choice, all_arguments=True)
                 )
                 method = getattr(instance, name)
                 arguments = create_arguments(method, choice, all_arguments=all_arguments)

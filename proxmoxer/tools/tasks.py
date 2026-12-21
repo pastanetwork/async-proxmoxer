@@ -231,7 +231,7 @@ class Tasks:
         timeout: float = 300.0,
         polling_interval: float = 1.0,
         fail_fast: bool = False,
-    ) -> dict[str, TaskStatus | Exception]:
+    ) -> dict[str, TaskStatus | BaseException]:
         """
         Wait for multiple tasks concurrently.
 

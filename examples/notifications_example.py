@@ -69,7 +69,7 @@ async def main():
         url="https://hooks.slack.com/services/YOUR/WEBHOOK/URL",
         method="POST",
         header=["Content-Type: application/json"],
-        body='{"text": "Proxmox Alert: {{subject}}"}',
+        body='{"text": "Proxmox Alert: {{ escape title }}"}',
         comment="Slack webhook",
     )
     print("Created webhook endpoint for Slack")
@@ -101,7 +101,7 @@ async def main():
     await notif.create_matcher(
         name="backup-notifications",
         target=["smtp-gmail"],
-        match_field=["type:backup"],
+        match_field=["exact:type=vzdump"],
         match_severity=[NotificationSeverity.INFO, NotificationSeverity.ERROR],
         comment="Backup job notifications",
     )
@@ -111,7 +111,7 @@ async def main():
     await notif.create_matcher(
         name="ha-events",
         target=["gotify", "webhook-slack"],
-        match_field=["type:ha"],
+        match_field=["exact:type=fencing"],
         comment="High Availability events",
     )
     print("Created matcher: ha-events")
