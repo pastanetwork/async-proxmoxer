@@ -4,19 +4,22 @@ Node management helpers for Proxmoxer.
 Provides high-level async API for managing Proxmox nodes,
 VMs, containers, storage, and services.
 """
+
 from __future__ import annotations
 
+import io
 import logging
 from dataclasses import dataclass
-from enum import Enum
-from typing import Any
+from typing import IO, Any
 
+from ..exceptions import ResourceException
 from ..types import ResponseData
+from ._utils import StrEnum
 
 logger = logging.getLogger(__name__)
 
 
-class VMStatus(str, Enum):
+class VMStatus(StrEnum):
     """VM/Container status."""
 
     RUNNING = "running"
@@ -24,7 +27,7 @@ class VMStatus(str, Enum):
     PAUSED = "paused"
 
 
-class VMType(str, Enum):
+class VMType(StrEnum):
     """VM type."""
 
     QEMU = "qemu"
@@ -139,6 +142,7 @@ class NodeStatus:
     current_kernel: KernelInfo
     memory: MemoryInfo
     rootfs: RootFSInfo
+    uptime: int | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> NodeStatus:
@@ -152,6 +156,7 @@ class NodeStatus:
             current_kernel=KernelInfo.from_dict(data["current-kernel"]),
             memory=MemoryInfo.from_dict(data["memory"]),
             rootfs=RootFSInfo.from_dict(data["rootfs"]),
+            uptime=data.get("uptime"),
         )
 
 
@@ -373,7 +378,9 @@ class NetworkInterface:
             autostart=bool(data.get("autostart", 0)) if data.get("autostart") is not None else None,
             bridge_ports=data.get("bridge_ports"),
             bridge_stp=data.get("bridge_stp"),
-            bridge_vlan_aware=bool(data.get("bridge_vlan_aware", 0)) if data.get("bridge_vlan_aware") is not None else None,
+            bridge_vlan_aware=bool(data.get("bridge_vlan_aware", 0))
+            if data.get("bridge_vlan_aware") is not None
+            else None,
             cidr=data.get("cidr"),
             cidr6=data.get("cidr6"),
             comments=data.get("comments"),
@@ -403,7 +410,7 @@ class QemuAgentInfo:
         """Create QemuAgentInfo from API response."""
         return cls(
             version=data["version"],
-            supported_commands=data.get("supported-commands"),
+            supported_commands=data.get("supported_commands"),
         )
 
 
@@ -482,8 +489,12 @@ class QemuAgentExecResult:
             signal=data.get("signal"),
             out_data=data.get("out-data"),
             err_data=data.get("err-data"),
-            out_truncated=bool(data.get("out-truncated", 0)) if data.get("out-truncated") is not None else None,
-            err_truncated=bool(data.get("err-truncated", 0)) if data.get("err-truncated") is not None else None,
+            out_truncated=bool(data.get("out-truncated", 0))
+            if data.get("out-truncated") is not None
+            else None,
+            err_truncated=bool(data.get("err-truncated", 0))
+            if data.get("err-truncated") is not None
+            else None,
         )
 
 
@@ -602,7 +613,7 @@ class Certificate:
     def from_dict(cls, data: dict[str, Any]) -> Certificate:
         """Create Certificate from API response."""
         return cls(
-            filename=data["filename"],
+            filename=data.get("filename", ""),
             fingerprint=data.get("fingerprint"),
             issuer=data.get("issuer"),
             notafter=data.get("notafter"),
@@ -794,32 +805,22 @@ class NodeManager:
         Returns:
             VM object
         """
+        data: ResponseData
         if vm_type is None:
-            # Try to detect type
             try:
-                data: ResponseData = await self._node_api.qemu(vmid).status.current.get()
-                data["vmid"] = vmid
-                data["type"] = "qemu"
-                data["node"] = self.node
-                return VM.from_dict(data)
-            except Exception:
-                data: ResponseData = await self._node_api.lxc(vmid).status.current.get()
-                data["vmid"] = vmid
-                data["type"] = "lxc"
-                data["node"] = self.node
-                return VM.from_dict(data)
+                data = await self._node_api.qemu(vmid).status.current.get()
+                vm_type = VMType.QEMU
+            except ResourceException:
+                data = await self._node_api.lxc(vmid).status.current.get()
+                vm_type = VMType.LXC
         elif vm_type == VMType.QEMU:
-            data: ResponseData = await self._node_api.qemu(vmid).status.current.get()
-            data["vmid"] = vmid
-            data["type"] = "qemu"
-            data["node"] = self.node
-            return VM.from_dict(data)
+            data = await self._node_api.qemu(vmid).status.current.get()
         else:
-            data: ResponseData = await self._node_api.lxc(vmid).status.current.get()
-            data["vmid"] = vmid
-            data["type"] = "lxc"
-            data["node"] = self.node
-            return VM.from_dict(data)
+            data = await self._node_api.lxc(vmid).status.current.get()
+
+        return VM.from_dict(
+            {**data, "vmid": vmid, "type": VMType(vm_type).value, "node": self.node}
+        )
 
     async def get_vm_config(self, vmid: int, vm_type: VMType) -> dict[str, Any]:
         """
@@ -837,9 +838,7 @@ class NodeManager:
         else:
             return await self._node_api.lxc(vmid).config.get()
 
-    async def update_vm_config(
-        self, vmid: int, vm_type: VMType, **config: Any
-    ) -> None:
+    async def update_vm_config(self, vmid: int, vm_type: VMType, **config: Any) -> None:
         """
         Update VM/container configuration.
 
@@ -853,21 +852,22 @@ class NodeManager:
         else:
             await self._node_api.lxc(vmid).config.put(**config)
 
-    async def create_vm(
-        self, vmid: int, vm_type: VMType = VMType.QEMU, **config: Any
-    ) -> str:
+    async def create_vm(self, vmid: int, vm_type: VMType = VMType.QEMU, **config: Any) -> str:
         """
         Create a new VM or container.
 
         Args:
             vmid: VM ID
             vm_type: VM type
-            **config: VM configuration parameters
+            **config: VM configuration parameters. A container needs ostemplate
 
         Returns:
             Task ID (UPID)
         """
         config["vmid"] = vmid
+
+        if vm_type == VMType.LXC and "ostemplate" not in config:
+            raise ValueError("A container needs a template: ostemplate='local:vztmpl/...'")
         if vm_type == VMType.QEMU:
             return await self._node_api.qemu.post(**config)
         else:
@@ -892,7 +892,7 @@ class NodeManager:
         Returns:
             Task ID (UPID)
         """
-        params = {}
+        params: dict[str, Any] = {}
         if purge:
             params["purge"] = 1
         if destroy_unreferenced_disks:
@@ -948,7 +948,7 @@ class NodeManager:
         Returns:
             Task ID (UPID)
         """
-        params = {"timeout": timeout}
+        params: dict[str, Any] = {"timeout": timeout}
         if vm_type == VMType.QEMU:
             return await self._node_api.qemu(vmid).status.shutdown.post(**params)
         else:
@@ -966,7 +966,7 @@ class NodeManager:
         Returns:
             Task ID (UPID)
         """
-        params = {"timeout": timeout}
+        params: dict[str, Any] = {"timeout": timeout}
         if vm_type == VMType.QEMU:
             return await self._node_api.qemu(vmid).status.reboot.post(**params)
         else:
@@ -1026,7 +1026,7 @@ class NodeManager:
             vmid: Source VM ID
             newid: New VM ID
             vm_type: VM type
-            name: New VM name
+            name: New VM name (hostname of a container)
             full: Create a full copy (not linked)
             target: Target node
             pool: Add to this pool
@@ -1034,9 +1034,9 @@ class NodeManager:
         Returns:
             Task ID (UPID)
         """
-        params = {"newid": newid}
+        params: dict[str, Any] = {"newid": newid}
         if name:
-            params["name"] = name
+            params["name" if vm_type == VMType.QEMU else "hostname"] = name
         if full:
             params["full"] = 1
         if target:
@@ -1064,16 +1064,17 @@ class NodeManager:
             vmid: VM ID
             vm_type: VM type
             target: Target node
-            online: Online migration (live migration)
-            with_local_disks: Migrate local disks
+            online: Migrate a running guest. A VM keeps running, a container is
+                restarted on the target
+            with_local_disks: Migrate local disks (always done for a container)
 
         Returns:
             Task ID (UPID)
         """
-        params = {"target": target}
+        params: dict[str, Any] = {"target": target}
         if online:
-            params["online"] = 1
-        if with_local_disks:
+            params["online" if vm_type == VMType.QEMU else "restart"] = 1
+        if with_local_disks and vm_type == VMType.QEMU:
             params["with-local-disks"] = 1
 
         if vm_type == VMType.QEMU:
@@ -1106,10 +1107,8 @@ class NodeManager:
         Returns:
             List of Snapshot objects
         """
-        if vm_type == VMType.QEMU:
-            data: ResponseData = await self._node_api.qemu(vmid).snapshot.get()
-        else:
-            data: ResponseData = await self._node_api.lxc(vmid).snapshot.get()
+        api = self._node_api.qemu if vm_type == VMType.QEMU else self._node_api.lxc
+        data: ResponseData = await api(vmid).snapshot.get()
 
         return [Snapshot.from_dict(s) for s in data]
 
@@ -1129,12 +1128,15 @@ class NodeManager:
             vm_type: VM type
             snapname: Snapshot name
             description: Snapshot description
-            vmstate: Include VM state (memory)
+            vmstate: Include VM state (memory), which a container does not have
 
         Returns:
             Task ID (UPID)
         """
-        params = {"snapname": snapname}
+        if vmstate and vm_type != VMType.QEMU:
+            raise ValueError("The memory of a container cannot be in a snapshot")
+
+        params: dict[str, Any] = {"snapname": snapname}
         if description:
             params["description"] = description
         if vmstate:
@@ -1160,7 +1162,7 @@ class NodeManager:
         Returns:
             Task ID (UPID)
         """
-        params = {}
+        params: dict[str, Any] = {}
         if force:
             params["force"] = 1
 
@@ -1169,9 +1171,7 @@ class NodeManager:
         else:
             return await self._node_api.lxc(vmid).snapshot(snapname).delete(**params)
 
-    async def rollback_snapshot(
-        self, vmid: int, vm_type: VMType, snapname: str
-    ) -> str:
+    async def rollback_snapshot(self, vmid: int, vm_type: VMType, snapname: str) -> str:
         """
         Rollback to a snapshot.
 
@@ -1211,8 +1211,8 @@ class NodeManager:
         Returns:
             QemuAgentInfo object
         """
-        data = await self._node_api.qemu(vmid).agent("get-info").get()
-        return QemuAgentInfo.from_dict(data)
+        data = await self._node_api.qemu(vmid).agent.info.get()
+        return QemuAgentInfo.from_dict(data["result"])
 
     async def agent_get_osinfo(self, vmid: int) -> QemuAgentOSInfo:
         """
@@ -1225,7 +1225,7 @@ class NodeManager:
             QemuAgentOSInfo object
         """
         data = await self._node_api.qemu(vmid).agent("get-osinfo").get()
-        return QemuAgentOSInfo.from_dict(data)
+        return QemuAgentOSInfo.from_dict(data["result"])
 
     async def agent_get_fsinfo(self, vmid: int) -> list[QemuAgentFSInfo]:
         """
@@ -1255,11 +1255,7 @@ class NodeManager:
         Returns:
             QemuAgentExecResult object with PID
         """
-        params = {}
-        if isinstance(command, str):
-            params["command"] = command
-        else:
-            params["command"] = command
+        params: dict[str, Any] = {"command": command}
         if input_data:
             params["input-data"] = input_data
 
@@ -1278,7 +1274,7 @@ class NodeManager:
             QemuAgentExecResult object with execution status
         """
         data = await self._node_api.qemu(vmid).agent("exec-status").get(pid=pid)
-        return QemuAgentExecResult.from_dict(data)
+        return QemuAgentExecResult.from_dict({"pid": pid, **data})
 
     async def agent_shutdown(self, vmid: int) -> None:
         """
@@ -1325,7 +1321,7 @@ class NodeManager:
         Returns:
             List of StorageContent objects
         """
-        params = {}
+        params: dict[str, Any] = {}
         if content:
             params["content"] = content
         if vmid:
@@ -1352,22 +1348,27 @@ class NodeManager:
         storage: str,
         content: str,
         filename: str,
-        file_data: bytes,
+        file_data: bytes | IO[bytes],
     ) -> str:
         """
         Upload file to storage.
 
         Args:
             storage: Storage ID
-            content: Content type (iso, vztmpl)
+            content: Content type (iso, vztmpl, import)
             filename: Filename
-            file_data: File data
+            file_data: File data, or file opened in binary mode, which is then sent
+                without being loaded in memory
 
         Returns:
             Task ID (UPID)
         """
         return await self._node_api.storage(storage).upload.post(
-            content=content, filename=filename, file=file_data
+            content=content,
+            filename=(
+                filename,
+                io.BytesIO(file_data) if isinstance(file_data, bytes) else file_data,
+            ),
         )
 
     # Services
@@ -1448,7 +1449,7 @@ class NodeManager:
         Returns:
             List of task entries
         """
-        params = {}
+        params: dict[str, Any] = {}
         if vmid:
             params["vmid"] = vmid
         if errors:
@@ -1514,12 +1515,13 @@ class NodeManager:
             mode: Backup mode (snapshot, suspend, stop)
             compress: Compression (0, lzo, gzip, zstd)
             remove: Remove old backups
-            notes: Backup notes
+            notes: Backup notes. {{cluster}}, {{guestname}}, {{node}} and {{vmid}} are
+                replaced by their value
 
         Returns:
             Task ID (UPID)
         """
-        params = {
+        params: dict[str, Any] = {
             "vmid": vmid,
             "storage": storage,
             "mode": mode,
@@ -1528,7 +1530,7 @@ class NodeManager:
         if remove:
             params["remove"] = 1
         if notes:
-            params["notes"] = notes
+            params["notes-template"] = notes
 
         return await self._node_api.vzdump.post(**params)
 
@@ -1554,7 +1556,7 @@ class NodeManager:
             NetworkInterface object
         """
         data = await self._node_api.network(iface).get()
-        return NetworkInterface.from_dict(data)
+        return NetworkInterface.from_dict({"iface": iface, **data})
 
     async def create_network_interface(
         self,
@@ -1582,7 +1584,7 @@ class NodeManager:
             bridge_vlan_aware: Enable VLAN aware bridge
             **kwargs: Additional interface-specific parameters
         """
-        params = {"iface": iface, "type": type}
+        params: dict[str, Any] = {"iface": iface, "type": type}
         if autostart is not None:
             params["autostart"] = 1 if autostart else 0
         if address:
@@ -1621,9 +1623,13 @@ class NodeManager:
             gateway: Default gateway
             bridge_ports: Bridge ports
             comments: Comments
-            **kwargs: Additional parameters
+            **kwargs: Additional parameters, such as type (default: the current one)
         """
-        params = {}
+        # Proxmox wants the type of the interface with every change
+        if "type" not in kwargs:
+            kwargs["type"] = (await self.get_network_interface(iface)).type
+
+        params: dict[str, Any] = {}
         if autostart is not None:
             params["autostart"] = 1 if autostart else 0
         if address:
@@ -1688,7 +1694,7 @@ class NodeManager:
         Returns:
             Task ID (UPID)
         """
-        params = {}
+        params: dict[str, Any] = {}
         if force:
             params["force"] = 1
 
@@ -1707,7 +1713,7 @@ class NodeManager:
         Returns:
             Task ID (UPID)
         """
-        params = {}
+        params: dict[str, Any] = {}
         if force:
             params["force"] = 1
 
@@ -1728,7 +1734,7 @@ class NodeManager:
         key: str | None = None,
         force: bool = False,
         restart: bool = False,
-    ) -> list[Certificate]:
+    ) -> Certificate:
         """
         Upload or update custom certificate chain and key.
 
@@ -1739,9 +1745,9 @@ class NodeManager:
             restart: Restart pveproxy service
 
         Returns:
-            List of Certificate objects
+            Certificate object
         """
-        params = {"certificates": certificates}
+        params: dict[str, Any] = {"certificates": certificates}
         if key:
             params["key"] = key
         if force:
@@ -1750,7 +1756,7 @@ class NodeManager:
             params["restart"] = 1
 
         data: ResponseData = await self._node_api.certificates.custom.post(**params)
-        return [Certificate.from_dict(cert) for cert in data]
+        return Certificate.from_dict(data)
 
     async def delete_custom_certificate(self, restart: bool = False) -> None:
         """
@@ -1759,7 +1765,7 @@ class NodeManager:
         Args:
             restart: Restart pveproxy service
         """
-        params = {}
+        params: dict[str, Any] = {}
         if restart:
             params["restart"] = 1
 
@@ -1791,7 +1797,7 @@ class NodeManager:
         Returns:
             Task ID (UPID)
         """
-        params = {}
+        params: dict[str, Any] = {}
         if notify:
             params["notify"] = 1
         if quiet:
@@ -1814,7 +1820,7 @@ class NodeManager:
         Returns:
             Changelog text
         """
-        params = {"name": name}
+        params: dict[str, Any] = {"name": name}
         if version:
             params["version"] = version
 
@@ -1850,7 +1856,7 @@ class NodeManager:
             handle: Handle to identify the repository
             digest: Digest to detect modifications
         """
-        params = {"handle": handle}
+        params: dict[str, Any] = {"handle": handle}
         if digest:
             params["digest"] = digest
 
@@ -1858,6 +1864,7 @@ class NodeManager:
 
     async def change_apt_repository(
         self,
+        path: str,
         index: int,
         digest: str | None = None,
         enabled: bool | None = None,
@@ -1866,11 +1873,12 @@ class NodeManager:
         Change the properties of a repository.
 
         Args:
-            index: Index of the repository
+            path: File that defines the repository, as given by get_apt_repositories()
+            index: Index of the repository in this file
             digest: Digest to detect modifications
             enabled: Enable/disable the repository
         """
-        params = {"index": index}
+        params: dict[str, Any] = {"path": path, "index": index}
         if digest:
             params["digest"] = digest
         if enabled is not None:
@@ -1905,7 +1913,7 @@ class NodeManager:
         Args:
             force: Force update even if subscription is not valid
         """
-        params = {}
+        params: dict[str, Any] = {}
         if force:
             params["force"] = 1
 

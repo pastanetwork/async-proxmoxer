@@ -21,6 +21,11 @@ INVALID_JSON = [
     b'{"data": "\xff"}',
     b'{"data": ',
     b"[" * 200_000,
+    b'{"data": "\\ud800"}',
+    b'{"data": ["\\uDC00\\ud83d"]}',
+    b'{"data": {"\\ud83d": 1}}',
+    b'{"data": "\xed\xa0\x80"}',
+    '{"data": "\ud800"}',
 ]
 
 
@@ -41,6 +46,13 @@ def test_loads_keeps_unicode_and_big_integers():
         "règle é",
         123456789012345678901234567890,
     ]
+
+
+@pytest.mark.parametrize("serializer", [JsonSerializer(), CommandJsonSerializer()])
+def test_loads_keeps_surrogate_pairs(serializer):
+    """A pair is a character, and an escaped backslash is not the start of a surrogate."""
+    content = rb'{"data": ["\ud83d\uDE00", "\\ud800"]}'
+    assert serializer.loads(Response(content)) == ["\U0001f600", r"\ud800"]
 
 
 def test_loads_empty():

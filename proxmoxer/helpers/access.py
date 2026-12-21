@@ -4,19 +4,20 @@ Access management helpers for Proxmoxer.
 Provides high-level async API for managing Proxmox authentication,
 users, groups, roles, ACLs, and TFA (Two-Factor Authentication).
 """
+
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from enum import Enum
-from typing import Any, Literal
+from typing import Any
 
 from ..types import ResponseData
+from ._utils import StrEnum, to_list
 
 logger = logging.getLogger(__name__)
 
 
-class TFAType(str, Enum):
+class TFAType(StrEnum):
     """Two-Factor Authentication types."""
 
     TOTP = "totp"
@@ -54,15 +55,17 @@ class User:
             email=data.get("email"),
             firstname=data.get("firstname"),
             lastname=data.get("lastname"),
-            groups=data.get("groups", "").split(",") if data.get("groups") else None,
+            groups=to_list(data.get("groups")),
             expire=data.get("expire"),
             enable=bool(data.get("enable", 1)),
             comment=data.get("comment"),
             keys=data.get("keys"),
-            tokens=data.get("tokens", []) if isinstance(data.get("tokens"), list) else [],
+            tokens=to_list(data.get("tokens")) or [],
             realm_type=data.get("realm-type"),
             tfa_locked_until=data.get("tfa-locked-until"),
-            totp_locked=bool(data.get("totp-locked", 0)) if data.get("totp-locked") is not None else None,
+            totp_locked=bool(data.get("totp-locked", 0))
+            if data.get("totp-locked") is not None
+            else None,
         )
 
 
@@ -80,7 +83,8 @@ class Group:
         return cls(
             groupid=data["groupid"],
             comment=data.get("comment"),
-            users=data.get("users", "").split(",") if data.get("users") else None,
+            # "users" in the list of the groups, "members" in the details of one
+            users=to_list(data.get("users") or data.get("members")),
         )
 
 
@@ -97,7 +101,7 @@ class Role:
         """Create Role from API response."""
         return cls(
             roleid=data["roleid"],
-            privs=data.get("privs", "").split(",") if data.get("privs") else None,
+            privs=to_list(data.get("privs")),
             special=bool(data.get("special", 0)),
         )
 
@@ -204,7 +208,7 @@ class AccessManager:
         Returns:
             List of User objects
         """
-        params = {}
+        params: dict[str, Any] = {}
         if enabled is not None:
             params["enabled"] = 1 if enabled else 0
 
@@ -222,7 +226,7 @@ class AccessManager:
             User object
         """
         data: ResponseData = await self.proxmox.access.users(userid).get()
-        return User.from_dict(data)
+        return User.from_dict({"userid": userid, **data})
 
     async def create_user(
         self,
@@ -252,7 +256,7 @@ class AccessManager:
             comment: Comment
             keys: Keys for ssh-key based authentication
         """
-        params = {"userid": userid}
+        params: dict[str, Any] = {"userid": userid}
         if password:
             params["password"] = password
         if email:
@@ -300,7 +304,7 @@ class AccessManager:
             comment: Comment
             keys: Keys for ssh-key based authentication
         """
-        params = {}
+        params: dict[str, Any] = {}
         if email is not None:
             params["email"] = email
         if firstname is not None:
@@ -361,7 +365,7 @@ class AccessManager:
             Group object
         """
         data: ResponseData = await self.proxmox.access.groups(groupid).get()
-        return Group.from_dict(data)
+        return Group.from_dict({"groupid": groupid, **data})
 
     async def create_group(self, groupid: str, comment: str | None = None) -> None:
         """
@@ -371,7 +375,7 @@ class AccessManager:
             groupid: Group ID
             comment: Comment
         """
-        params = {"groupid": groupid}
+        params: dict[str, Any] = {"groupid": groupid}
         if comment:
             params["comment"] = comment
         await self.proxmox.access.groups.post(**params)
@@ -384,7 +388,7 @@ class AccessManager:
             groupid: Group ID
             comment: Comment
         """
-        params = {}
+        params: dict[str, Any] = {}
         if comment is not None:
             params["comment"] = comment
         await self.proxmox.access.groups(groupid).put(**params)
@@ -420,7 +424,8 @@ class AccessManager:
             Role object
         """
         data: ResponseData = await self.proxmox.access.roles(roleid).get()
-        return Role.from_dict(data)
+        # The answer is an object with a key for each privilege of the role
+        return Role(roleid=roleid, privs=[priv for priv, granted in data.items() if granted])
 
     async def create_role(self, roleid: str, privs: list[str] | None = None) -> None:
         """
@@ -430,7 +435,7 @@ class AccessManager:
             roleid: Role ID
             privs: List of privileges
         """
-        params = {"roleid": roleid}
+        params: dict[str, Any] = {"roleid": roleid}
         if privs:
             params["privs"] = ",".join(privs)
         await self.proxmox.access.roles.post(**params)
@@ -446,7 +451,7 @@ class AccessManager:
             privs: List of privileges
             append: Append privileges instead of replacing
         """
-        params = {}
+        params: dict[str, Any] = {}
         if privs is not None:
             params["privs"] = ",".join(privs)
         if append:
@@ -493,7 +498,7 @@ class AccessManager:
             propagate: Allow to propagate (inherit) permissions
             delete: Remove permissions instead of adding
         """
-        params = {"path": path, "roles": ",".join(roles)}
+        params: dict[str, Any] = {"path": path, "roles": ",".join(roles)}
         if users:
             params["users"] = ",".join(users)
         if groups:
@@ -527,7 +532,7 @@ class AccessManager:
             Domain object
         """
         data: ResponseData = await self.proxmox.access.domains(realm).get()
-        return Domain.from_dict(data)
+        return Domain.from_dict({"realm": realm, **data})
 
     # API Token Management
     async def list_tokens(self, userid: str) -> list[APIToken]:
@@ -564,7 +569,7 @@ class AccessManager:
         Returns:
             Dict containing the token value (only returned on creation!)
         """
-        params = {"tokenid": tokenid}
+        params: dict[str, Any] = {}
         if comment:
             params["comment"] = comment
         if expire:
@@ -572,7 +577,7 @@ class AccessManager:
         if not privsep:
             params["privsep"] = 0
 
-        return await self.proxmox.access.users(userid).token.post(**params)
+        return await self.proxmox.access.users(userid).token(tokenid).post(**params)
 
     async def update_token(
         self,
@@ -592,7 +597,7 @@ class AccessManager:
             expire: Expiration date (UNIX timestamp)
             privsep: Privilege separation
         """
-        params = {}
+        params: dict[str, Any] = {}
         if comment is not None:
             params["comment"] = comment
         if expire is not None:
@@ -625,7 +630,7 @@ class AccessManager:
         Returns:
             Dict of permissions
         """
-        params = {}
+        params: dict[str, Any] = {}
         if userid:
             params["userid"] = userid
         if path:

@@ -4,14 +4,15 @@ Tests all user, group, role, ACL, domain, and TFA management methods.
 """
 
 import pytest
+
 from proxmoxer.helpers.access import (
+    ACL,
     AccessManager,
-    User,
+    APIToken,
+    Domain,
     Group,
     Role,
-    ACL,
-    Domain,
-    APIToken,
+    User,
 )
 
 
@@ -22,6 +23,7 @@ def access_manager(mock_proxmox):
 
 
 # ==================== User Management Tests ====================
+
 
 @pytest.mark.unit
 @pytest.mark.helpers
@@ -41,7 +43,7 @@ class TestUserManagement:
         """Test listing users with filters."""
         access_manager.proxmox.access.users.get.return_value = [sample_user_data]
 
-        result = await access_manager.list_users(enabled=True)
+        await access_manager.list_users(enabled=True)
 
         access_manager.proxmox.access.users.get.assert_called_once_with(enabled=1)
 
@@ -57,10 +59,7 @@ class TestUserManagement:
     async def test_create_user(self, access_manager):
         """Test creating user."""
         await access_manager.create_user(
-            "newuser@pve",
-            password="secret123",
-            email="new@example.com",
-            groups=["admin", "ops"]
+            "newuser@pve", password="secret123", email="new@example.com", groups=["admin", "ops"]
         )
 
         call_args = access_manager.proxmox.access.users.post.call_args[1]
@@ -69,11 +68,7 @@ class TestUserManagement:
 
     async def test_update_user(self, access_manager):
         """Test updating user."""
-        await access_manager.update_user(
-            "user@pve",
-            email="updated@example.com",
-            enable=False
-        )
+        await access_manager.update_user("user@pve", email="updated@example.com", enable=False)
 
         call_args = access_manager.proxmox.access.users("user@pve").put.call_args[1]
         assert call_args["email"] == "updated@example.com"
@@ -90,12 +85,12 @@ class TestUserManagement:
         await access_manager.set_password("user@pve", "newpassword")
 
         access_manager.proxmox.access.password.put.assert_called_once_with(
-            userid="user@pve",
-            password="newpassword"
+            userid="user@pve", password="newpassword"
         )
 
 
 # ==================== Group Management Tests ====================
+
 
 @pytest.mark.unit
 @pytest.mark.helpers
@@ -143,6 +138,7 @@ class TestGroupManagement:
 
 # ==================== Role Management Tests ====================
 
+
 @pytest.mark.unit
 @pytest.mark.helpers
 @pytest.mark.asyncio
@@ -156,32 +152,27 @@ class TestRoleManagement:
         assert len(result) == 1
         assert isinstance(result[0], Role)
 
-    async def test_get_role(self, access_manager, sample_role_data):
+    async def test_get_role(self, access_manager):
         """Test getting role details."""
-        access_manager.proxmox.access.roles("Administrator").get.return_value = sample_role_data
+        access_manager.proxmox.access.roles("Auditor").get.return_value = {
+            "Sys.Audit": 1,
+            "VM.Audit": 1,
+        }
 
-        result = await access_manager.get_role("Administrator")
+        result = await access_manager.get_role("Auditor")
 
-        assert isinstance(result, Role)
-        assert result.special is True
+        assert result == Role(roleid="Auditor", privs=["Sys.Audit", "VM.Audit"])
 
     async def test_create_role(self, access_manager):
         """Test creating role."""
-        await access_manager.create_role(
-            "CustomRole",
-            privs=["VM.Allocate", "Datastore.Allocate"]
-        )
+        await access_manager.create_role("CustomRole", privs=["VM.Allocate", "Datastore.Allocate"])
 
         call_args = access_manager.proxmox.access.roles.post.call_args[1]
         assert "VM.Allocate" in call_args["privs"]
 
     async def test_update_role(self, access_manager):
         """Test updating role."""
-        await access_manager.update_role(
-            "CustomRole",
-            privs=["VM.Config.Disk"],
-            append=True
-        )
+        await access_manager.update_role("CustomRole", privs=["VM.Config.Disk"], append=True)
 
         call_args = access_manager.proxmox.access.roles("CustomRole").put.call_args[1]
         assert call_args["append"] == 1
@@ -195,19 +186,22 @@ class TestRoleManagement:
 
 # ==================== ACL Management Tests ====================
 
+
 @pytest.mark.unit
 @pytest.mark.helpers
 @pytest.mark.asyncio
 class TestACLManagement:
     async def test_list_acls(self, access_manager):
         """Test listing ACLs."""
-        acl_data = [{
-            "path": "/vms/100",
-            "roleid": "Administrator",
-            "type": "user",
-            "ugid": "user@pve",
-            "propagate": 1,
-        }]
+        acl_data = [
+            {
+                "path": "/vms/100",
+                "roleid": "Administrator",
+                "type": "user",
+                "ugid": "user@pve",
+                "propagate": 1,
+            }
+        ]
         access_manager.proxmox.access.acl.get.return_value = acl_data
 
         result = await access_manager.list_acls()
@@ -218,10 +212,7 @@ class TestACLManagement:
     async def test_update_acl(self, access_manager):
         """Test updating ACL."""
         await access_manager.update_acl(
-            path="/vms/100",
-            roles=["Administrator"],
-            users=["user@pve"],
-            propagate=False
+            path="/vms/100", roles=["Administrator"], users=["user@pve"], propagate=False
         )
 
         call_args = access_manager.proxmox.access.acl.put.call_args[1]
@@ -231,18 +222,21 @@ class TestACLManagement:
 
 # ==================== Domain Management Tests ====================
 
+
 @pytest.mark.unit
 @pytest.mark.helpers
 @pytest.mark.asyncio
 class TestDomainManagement:
     async def test_list_domains(self, access_manager):
         """Test listing domains."""
-        domain_data = [{
-            "realm": "pve",
-            "type": "pve",
-            "comment": "Proxmox VE authentication server",
-            "default": 1,
-        }]
+        domain_data = [
+            {
+                "realm": "pve",
+                "type": "pve",
+                "comment": "Proxmox VE authentication server",
+                "default": 1,
+            }
+        ]
         access_manager.proxmox.access.domains.get.return_value = domain_data
 
         result = await access_manager.list_domains()
@@ -267,18 +261,21 @@ class TestDomainManagement:
 
 # ==================== API Token Tests ====================
 
+
 @pytest.mark.unit
 @pytest.mark.helpers
 @pytest.mark.asyncio
 class TestAPITokens:
     async def test_list_tokens(self, access_manager):
         """Test listing API tokens."""
-        token_data = [{
-            "tokenid": "test",
-            "userid": "user@pve",
-            "expire": 0,
-            "privsep": 1,
-        }]
+        token_data = [
+            {
+                "tokenid": "test",
+                "userid": "user@pve",
+                "expire": 0,
+                "privsep": 1,
+            }
+        ]
         access_manager.proxmox.access.users("user@pve").token.get.return_value = token_data
 
         result = await access_manager.list_tokens("user@pve")
@@ -288,28 +285,20 @@ class TestAPITokens:
 
     async def test_create_token(self, access_manager):
         """Test creating API token."""
-        token_response = {
-            "value": "secret-token-value",
-            "info": {"tokenid": "test"}
-        }
-        access_manager.proxmox.access.users("user@pve").token.post.return_value = token_response
+        token_response = {"value": "secret-token-value", "info": {"tokenid": "test"}}
+        token = access_manager.proxmox.access.users("user@pve").token("test")
+        token.post.return_value = token_response
 
         result = await access_manager.create_token(
-            "user@pve",
-            "test",
-            comment="Test token",
-            privsep=False
+            "user@pve", "test", comment="Test token", privsep=False
         )
 
-        assert "value" in result or result == token_response
+        assert result == token_response
+        token.post.assert_called_once_with(comment="Test token", privsep=0)
 
     async def test_update_token(self, access_manager):
         """Test updating API token."""
-        await access_manager.update_token(
-            "user@pve",
-            "test",
-            comment="Updated token"
-        )
+        await access_manager.update_token("user@pve", "test", comment="Updated token")
 
         access_manager.proxmox.access.users("user@pve").token("test").put.assert_called_once()
 
@@ -321,6 +310,7 @@ class TestAPITokens:
 
 
 # ==================== Permissions Tests ====================
+
 
 @pytest.mark.unit
 @pytest.mark.helpers
@@ -347,6 +337,7 @@ class TestPermissions:
 
 # ==================== TFA Tests ====================
 
+
 @pytest.mark.unit
 @pytest.mark.helpers
 @pytest.mark.asyncio
@@ -368,6 +359,7 @@ class TestTFA:
 
 
 # ==================== Dataclass Tests ====================
+
 
 @pytest.mark.unit
 @pytest.mark.helpers

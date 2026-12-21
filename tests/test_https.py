@@ -1,563 +1,407 @@
-__author__ = "John Hollowell"
-__copyright__ = "(c) John Hollowell 2022"
-__license__ = "MIT"
-
-import logging
+import asyncio
+import io
 import re
-import sys
 import tempfile
-from unittest import mock
+import time
+from contextlib import suppress
 
+import aiohttp
 import pytest
-from requests import Request, Response
+from aiohttp import web
 
-import proxmoxer as core
+from proxmoxer import AuthenticationError, ConfigurationError, ProxmoxAPI
+from proxmoxer import ConnectionError as ProxmoxConnectionError
 from proxmoxer.backends import https
 
-from .api_mock import (  # pylint: disable=unused-import # noqa: F401
-    PVERegistry,
-    mock_pve,
-)
+from .fake_proxmox import DROP, FakeProxmox, error
 
-# pylint: disable=no-self-use
-
-MODULE_LOGGER_NAME = "proxmoxer.backends.https"
+# Characters of a real ticket, that a cookie jar would put between quotes
+TICKET = "PVE:root@pam:65A1B2C3::ab/cd+ef=="
+TOKENS = {"ticket": TICKET, "CSRFPreventionToken": "csrf"}
 
 
-class TestHttpsBackend:
-    """
-    Tests for the proxmox.backends.https file.
-    Only tests the Backend class for correct setting of
-    variables and selection of auth class.
-    Other classes are separately tested.
-    """
-
-    def test_init_no_auth(self):
-        with pytest.raises(NotImplementedError) as exc_info:
-            https.Backend("1.2.3.4:1234")
-
-        assert str(exc_info.value) == "No valid authentication credentials were supplied"
-
-    def test_init_ip4_separate_port(self):
-        backend = https.Backend("1.2.3.4", port=1234, token_name="")
-        exp_base_url = "https://1.2.3.4:1234/api2/json"
-
-        assert backend.get_base_url() == exp_base_url
-
-    def test_init_ip4_inline_port(self):
-        backend = https.Backend("1.2.3.4:1234", token_name="")
-        exp_base_url = "https://1.2.3.4:1234/api2/json"
-
-        assert backend.get_base_url() == exp_base_url
-
-    def test_init_ip6_separate_port(self):
-        backend = https.Backend("2001:db8::1:2:3:4", port=1234, token_name="")
-        exp_base_url = "https://[2001:db8::1:2:3:4]:1234/api2/json"
-
-        assert backend.get_base_url() == exp_base_url
-
-    def test_init_ip6_brackets_separate_port(self):
-        backend = https.Backend("[2001:0db8::1:2:3:4]", port=1234, token_name="")
-        exp_base_url = "https://[2001:0db8::1:2:3:4]:1234/api2/json"
-
-        assert backend.get_base_url() == exp_base_url
-
-    def test_init_ip6_inline_port(self):
-        backend = https.Backend("[2001:db8::1:2:3:4]:1234", token_name="")
-        exp_base_url = "https://[2001:db8::1:2:3:4]:1234/api2/json"
-
-        assert backend.get_base_url() == exp_base_url
-
-    def test_init_ip4_no_port(self):
-        backend = https.Backend("1.2.3.4", token_name="")
-        exp_base_url = "https://1.2.3.4:8006/api2/json"
-
-        assert backend.get_base_url() == exp_base_url
-
-    def test_init_path_prefix(self):
-        backend = https.Backend("1.2.3.4:1234", path_prefix="path", token_name="")
-        exp_base_url = "https://1.2.3.4:1234/path/api2/json"
-
-        assert backend.get_base_url() == exp_base_url
-
-    def test_init_token_pass(self):
-        backend = https.Backend("1.2.3.4:1234", token_name="name")
-
-        assert isinstance(backend.auth, https.ProxmoxHTTPApiTokenAuth)
-
-    def test_init_token_not_supported(self, apply_none_service):
-        with pytest.raises(NotImplementedError) as exc_info:
-            https.Backend("1.2.3.4:1234", token_name="name", service="NONE")
-
-        assert str(exc_info.value) == "NONE does not support API Token authentication"
-
-    def test_init_password_not_supported(self, apply_none_service):
-        with pytest.raises(NotImplementedError) as exc_info:
-            https.Backend("1.2.3.4:1234", password="pass", service="NONE")
-
-        assert str(exc_info.value) == "NONE does not support password authentication"
-
-    def test_get_tokens_api_token(self):
-        backend = https.Backend("1.2.3.4:1234", token_name="name")
-
-        assert backend.get_tokens() == (None, None)
-
-    def test_get_tokens_password(self, mock_pve):
-        backend = https.Backend("1.2.3.4:1234", password="name")
-
-        assert ("ticket", "CSRFPreventionToken") == backend.get_tokens()
-
-    def test_verify_ssl_token(self):
-        backend = https.Backend("1.2.3.4:1234", token_name="name")
-        assert backend.auth.verify_ssl is True
-
-    def test_verify_ssl_false_token(self):
-        backend = https.Backend("1.2.3.4:1234", token_name="name", verify_ssl=False)
-        assert backend.auth.verify_ssl is False
-
-    def test_verify_ssl_password(self, mock_pve):
-        backend = https.Backend("1.2.3.4:1234", password="name")
-        assert backend.auth.verify_ssl is True
-
-    def test_verify_ssl_false_password(self, mock_pve):
-        backend = https.Backend("1.2.3.4:1234", password="name", verify_ssl=False)
-        assert backend.auth.verify_ssl is False
+def parse_multipart(request):
+    """Names of the parts in order, and the content of each."""
+    boundary = re.search("boundary=(.+)", request.headers["Content-Type"]).group(1).encode()
+    parts = []
+    for part in request.body.split(b"--" + boundary)[1:-1]:
+        head, content = part.split(b"\r\n\r\n", 1)
+        parts.append((head.decode(), content.removesuffix(b"\r\n")))
+    return parts
 
 
-class TestProxmoxHTTPAuthBase:
-    """
-    Tests the ProxmoxHTTPAuthBase class
-    """
+class TestBackend:
+    @pytest.mark.parametrize(
+        ("host", "options", "expected"),
+        [
+            ("1.2.3.4", {"port": 1234}, "https://1.2.3.4:1234/api2/json"),
+            ("1.2.3.4:1234", {}, "https://1.2.3.4:1234/api2/json"),
+            ("1.2.3.4", {}, "https://1.2.3.4:8006/api2/json"),
+            ("2001:db8::1", {"port": 1234}, "https://[2001:db8::1]:1234/api2/json"),
+            ("[2001:db8::1]", {"port": 1234}, "https://[2001:db8::1]:1234/api2/json"),
+            ("[2001:db8::1]:1234", {}, "https://[2001:db8::1]:1234/api2/json"),
+            ("host", {"path_prefix": "path"}, "https://host:8006/path/api2/json"),
+        ],
+    )
+    def test_base_url(self, host, options, expected):
+        assert https.Backend(host, token_name="", **options).get_base_url() == expected
 
-    base_url = PVERegistry.base_url
+    def test_no_credentials(self):
+        with pytest.raises(ConfigurationError, match="No valid authentication credentials"):
+            https.Backend("1.2.3.4")
 
-    def test_init_all_args(self):
-        auth = https.ProxmoxHTTPAuthBase(timeout=1234, service="PMG", verify_ssl=True)
-
-        assert auth.timeout == 1234
-        assert auth.service == "PMG"
-        assert auth.verify_ssl is True
-
-    def test_call(self):
-        auth = https.ProxmoxHTTPAuthBase()
-        req = Request("HEAD", self.base_url + "/version").prepare()
-        resp = auth(req)
-
-        assert resp == req
-
-    def test_get_cookies(self):
-        auth = https.ProxmoxHTTPAuthBase()
-
-        assert auth.get_cookies().get_dict() == {}
+    def test_token_not_supported(self):
+        with pytest.raises(ConfigurationError, match="PMG does not support API Token"):
+            https.Backend("1.2.3.4", token_name="name", service="PMG")
 
 
-class TestProxmoxHTTPApiTokenAuth:
-    """
-    Tests the ProxmoxHTTPApiTokenAuth class
-    """
+class TestTokenAuth:
+    @pytest.mark.parametrize(
+        ("options", "expected"),
+        [
+            (
+                {"user": "root@pam", "token_name": "name", "token_value": "value"},
+                "PVEAPIToken=root@pam!name=value",
+            ),
+            (
+                {"full_token_id": "root@pam!name", "token_value": "value"},
+                "PVEAPIToken=root@pam!name=value",
+            ),
+            (
+                {"full_token_id": "root@pam!name", "token_value": "value", "service": "PBS"},
+                "PBSAPIToken=root@pam!name:value",
+            ),
+        ],
+    )
+    async def test_header(self, server, connect, options, expected):
+        api = await connect(**options)
+        await api.version.get()
 
-    base_url = PVERegistry.base_url
+        (request,) = server.requests
+        assert request.headers["Authorization"] == expected
+        assert await api.get_tokens() == (None, None)
 
-    def test_init_all_args(self):
-        auth = https.ProxmoxHTTPApiTokenAuth(
-            "user", "name", "value", service="PMG", timeout=1234, verify_ssl=True
+
+class TestPasswordAuth:
+    async def test_login(self, server, connect):
+        server.on("POST", "/access/ticket", TOKENS)
+        api = await connect(user="root@pam", password="secret")
+        await api.version.get()
+        await api.version.post()
+
+        assert server.logins == [{"username": "root@pam", "password": "secret"}]
+        assert await api.get_tokens() == (TICKET, "csrf")
+        read, write = server.received()
+        assert read.headers["Cookie"] == write.headers["Cookie"] == f"PVEAuthCookie={TICKET}"
+        assert "CSRFPreventionToken" not in read.headers
+        assert write.headers["CSRFPreventionToken"] == "csrf"
+
+    async def test_refused(self, server, connect):
+        server.on("POST", "/access/ticket", error(401, "authentication failure"))
+
+        with pytest.raises(AuthenticationError, match="authentication failure") as exc_info:
+            await connect(user="root@pam", password="secret")
+
+        assert "secret" not in str(exc_info.value)
+        assert len(server.requests) == 1
+
+    async def test_renewal_with_the_ticket(self, server, connect):
+        server.on(
+            "POST", "/access/ticket", TOKENS, {"ticket": "new", "CSRFPreventionToken": "csrf2"}
         )
+        api = await connect(user="root@pam", password="secret")
+        api._backend.auth.birth_time = time.monotonic() - 3601
 
-        assert auth.username == "user"
-        assert auth.token_name == "name"
-        assert auth.token_value == "value"
-        assert auth.service == "PMG"
-        assert auth.timeout == 1234
-        assert auth.verify_ssl is True
+        await asyncio.gather(*(api.version.get() for _ in range(5)))
 
-    def test_call_pve(self):
-        auth = https.ProxmoxHTTPApiTokenAuth("user", "name", "value", service="PVE")
-        req = Request("HEAD", self.base_url + "/version").prepare()
-        resp = auth(req)
+        assert [login["password"] for login in server.logins] == ["secret", TICKET]
+        assert {r.headers["Cookie"] for r in server.received()} == {"PVEAuthCookie=new"}
 
-        assert resp.headers["Authorization"] == "PVEAPIToken=user!name=value"
-
-    def test_call_pbs(self):
-        auth = https.ProxmoxHTTPApiTokenAuth("user", "name", "value", service="PBS")
-        req = Request("HEAD", self.base_url + "/version").prepare()
-        resp = auth(req)
-
-        assert resp.headers["Authorization"] == "PBSAPIToken=user!name:value"
-
-
-class TestProxmoxHTTPAuth:
-    """
-    Tests the ProxmoxHTTPApiTokenAuth class
-    """
-
-    base_url = PVERegistry.base_url
-
-    # pylint: disable=redefined-outer-name
-
-    def test_init_all_args(self, mock_pve):
-        auth = https.ProxmoxHTTPAuth(
-            "otp",
-            "password",
-            otp="otp",
-            base_url=self.base_url,
-            service="PMG",
-            timeout=1234,
-            verify_ssl=True,
+    async def test_renewal_of_an_expired_ticket(self, server, connect):
+        server.on(
+            "POST",
+            "/access/ticket",
+            TOKENS,
+            error(401, "authentication failure"),
+            {"ticket": "new", "CSRFPreventionToken": "csrf2"},
         )
-
-        assert auth.username == "otp"
-        assert auth.pve_auth_ticket == "ticket"
-        assert auth.csrf_prevention_token == "CSRFPreventionToken"
-        assert auth.service == "PMG"
-        assert auth.timeout == 1234
-        assert auth.verify_ssl is True
-
-    def test_ticket_renewal(self, mock_pve):
-        auth = https.ProxmoxHTTPAuth("user", "password", base_url=self.base_url)
-
-        auth(Request("HEAD", self.base_url + "/version").prepare())
-
-        # check starting auth tokens
-        assert auth.pve_auth_ticket == "ticket"
-        assert auth.csrf_prevention_token == "CSRFPreventionToken"
-
-        auth.renew_age = 0  # force renewing ticket now
-        auth(Request("GET", self.base_url + "/version").prepare())
-
-        # check renewed auth tokens
-        assert auth.pve_auth_ticket == "new_ticket"
-        assert auth.csrf_prevention_token == "CSRFPreventionToken_2"
-
-    def test_get_cookies(self, mock_pve):
-        auth = https.ProxmoxHTTPAuth("user", "password", base_url=self.base_url, service="PVE")
-
-        assert auth.get_cookies().get_dict() == {"PVEAuthCookie": "ticket"}
-
-    def test_auth_failure(self, mock_pve):
-        with pytest.raises(core.AuthenticationError) as exc_info:
-            https.ProxmoxHTTPAuth("bad_auth", "", base_url=self.base_url)
-
-        assert (
-            str(exc_info.value)
-            == f"Couldn't authenticate user: bad_auth to {self.base_url}/access/ticket"
-        )
-        assert (
-            repr(exc_info.value)
-            == f'AuthenticationError("Couldn\'t authenticate user: bad_auth to {self.base_url}/access/ticket")'
-        )
-
-    def test_auth_otp(self, mock_pve):
-        https.ProxmoxHTTPAuth(
-            "otp", "password", base_url=self.base_url, otp="123456", service="PVE"
-        )
-
-    def test_auth_otp_missing(self, mock_pve):
-        with pytest.raises(core.AuthenticationError) as exc_info:
-            https.ProxmoxHTTPAuth("otp", "password", base_url=self.base_url, service="PVE")
-
-        assert (
-            str(exc_info.value)
-            == "Couldn't authenticate user: missing Two Factor Authentication (TFA)"
-        )
-        assert (
-            repr(exc_info.value)
-            == 'AuthenticationError("Couldn\'t authenticate user: missing Two Factor Authentication (TFA)")'
-        )
-
-
-class TestProxmoxHttpSession:
-    """
-    Tests the ProxmoxHttpSession class
-    """
-
-    base_url = PVERegistry.base_url
-    _session = https.Backend("1.2.3.4", token_name="").get_session()
-
-    def test_request_basic(self, mock_pve):
-        resp = self._session.request("GET", self.base_url + "/fake/echo")
-        content = resp.json()
-        assert self._session.cert is None
-
-        assert content["method"] == "GET"
-        assert content["url"] == self.base_url + "/fake/echo"
-        assert content["body"] is None
-        assert content["headers"]["accept"] == https.JsonSerializer().get_accept_types()
-
-    def test_request_data(self, mock_pve):
-        resp = self._session.request("GET", self.base_url + "/fake/echo", data={"key": "value"})
-        content = resp.json()
-
-        assert content["method"] == "GET"
-        assert content["url"] == self.base_url + "/fake/echo"
-        assert content["body"] == "key=value"
-        assert content["headers"]["Content-Type"] == "application/x-www-form-urlencoded"
-
-    def test_request_monitor_command_list(self, mock_pve):
-        resp = self._session.request(
-            "GET",
-            self.base_url + "/nodes/node_name/qemu/100/monitor",
-            data={"command": ["info", "block"]},
-        )
-
-        assert resp.status_code == 400
-
-    def test_request_exec_command_list(self, mock_pve):
-        resp = self._session.request(
-            "GET",
-            self.base_url + "/nodes/node_name/qemu/100/agent/exec",
-            data={"command": ["echo", "hello", "world"]},
-        )
-        content = resp.json()
-
-        assert content["method"] == "GET"
-        assert content["url"] == self.base_url + "/nodes/node_name/qemu/100/agent/exec"
-        assert content["body"] == "command=echo&command=hello&command=world"
-        assert content["headers"]["Content-Type"] == "application/x-www-form-urlencoded"
-
-    def test_request_monitor_command_string(self, mock_pve):
-        resp = self._session.request(
-            "GET",
-            self.base_url + "/nodes/node_name/qemu/100/monitor",
-            data={"command": "echo hello world"},
-        )
-        content = resp.json()
-
-        assert content["method"] == "GET"
-        assert content["url"] == self.base_url + "/nodes/node_name/qemu/100/monitor"
-        assert content["body"] == "command=echo+hello+world"
-        assert content["headers"]["Content-Type"] == "application/x-www-form-urlencoded"
-
-    def test_request_exec_command_string(self, mock_pve):
-        resp = self._session.request(
-            "GET",
-            self.base_url + "/nodes/node_name/qemu/100/agent/exec",
-            data={"command": "echo hello world"},
-        )
-        content = resp.json()
-
-        assert content["method"] == "GET"
-        assert content["url"] == self.base_url + "/nodes/node_name/qemu/100/agent/exec"
-        assert content["body"] == "command=echo&command=hello&command=world"
-        assert content["headers"]["Content-Type"] == "application/x-www-form-urlencoded"
-
-    def test_request_file(self, mock_pve):
-        size = 10
-        content = {}
-        with tempfile.TemporaryFile("w+b") as f_obj:
-            f_obj.write(b"a" * size)
-            f_obj.seek(0)
-            resp = self._session.request("GET", self.base_url + "/fake/echo", data={"iso": f_obj})
-            content = resp.json()
-
-        # decode multipart file
-        body_regex = f'--([0-9a-f]*)\r\nContent-Disposition: form-data; name="iso"\r\nContent-Type: application/octet-stream\r\n\r\na{{{size}}}\r\n--\\1--\r\n'
-        m = re.match(body_regex, content["body"])
-
-        assert content["method"] == "GET"
-        assert content["url"] == self.base_url + "/fake/echo"
-        assert m is not None  # content matches multipart for the created file
-        assert content["headers"]["Content-Type"] == "multipart/form-data; boundary=" + m[1]
-
-    def test_request_streaming(self, shrink_thresholds, toolbelt_on_off, caplog, mock_pve):
-        caplog.set_level(logging.INFO, logger=MODULE_LOGGER_NAME)
-
-        size = https.STREAMING_SIZE_THRESHOLD + 1
-        content = {}
-        with tempfile.TemporaryFile("w+b") as f_obj:
-            f_obj.write(b"a" * size)
-            f_obj.seek(0)
-            resp = self._session.request("GET", self.base_url + "/fake/echo", data={"iso": f_obj})
-            content = resp.json()
-
-        # decode multipart file
-        body_regex = f'--([0-9a-f]*)\r\nContent-Disposition: form-data; name="iso"\r\nContent-Type: application/octet-stream\r\n\r\na{{{size}}}\r\n--\\1--\r\n'
-        m = re.match(body_regex, content["body"])
-
-        assert content["method"] == "GET"
-        assert content["url"] == self.base_url + "/fake/echo"
-        assert m is not None  # content matches multipart for the created file
-        assert content["headers"]["Content-Type"] == "multipart/form-data; boundary=" + m[1]
-
-        if not toolbelt_on_off:
-            assert caplog.record_tuples == [
-                (
-                    MODULE_LOGGER_NAME,
-                    logging.INFO,
-                    "Installing 'requests_toolbelt' will decrease memory used during upload",
-                )
-            ]
-
-    def test_request_large_file(self, shrink_thresholds, toolbelt_on_off, caplog, mock_pve):
-        size = https.SSL_OVERFLOW_THRESHOLD + 1
-        content = {}
-        with tempfile.TemporaryFile("w+b") as f_obj:
-            f_obj.write(b"a" * size)
-            f_obj.seek(0)
-
-            if toolbelt_on_off:
-                resp = self._session.request(
-                    "GET", self.base_url + "/fake/echo", data={"iso": f_obj}
-                )
-                content = resp.json()
-
-                # decode multipart file
-                body_regex = f'--([0-9a-f]*)\r\nContent-Disposition: form-data; name="iso"\r\nContent-Type: application/octet-stream\r\n\r\na{{{size}}}\r\n--\\1--\r\n'
-                m = re.match(body_regex, content["body"])
-
-                assert content["method"] == "GET"
-                assert content["url"] == self.base_url + "/fake/echo"
-                assert m is not None  # content matches multipart for the created file
-                assert content["headers"]["Content-Type"] == "multipart/form-data; boundary=" + m[1]
-
-            else:
-                # forcing an ImportError
-                with pytest.raises(OverflowError) as exc_info:
-                    resp = self._session.request(
-                        "GET", self.base_url + "/fake/echo", data={"iso": f_obj}
-                    )
-
-                assert str(exc_info.value) == "Unable to upload a payload larger than 2 GiB"
-                assert caplog.record_tuples == [
-                    (
-                        MODULE_LOGGER_NAME,
-                        logging.WARNING,
-                        "Install 'requests_toolbelt' to add support for files larger than 2GiB",
-                    )
-                ]
-
-    def test_request_filename(self, mock_pve):
-        resp = self._session.request(
-            "GET",
-            self.base_url + "/fake/echo",
-            files={"file1": "content"},
-            serializer=https.JsonSerializer,
-        )
-        content = resp.json()
-
-        # decode multipart file
-        body_regex = '--([0-9a-f]*)\r\nContent-Disposition: form-data; name="file1"; filename="file1"\r\n\r\ncontent\r\n--\\1--\r\n'
-        m = re.match(body_regex, content["body"])
-
-        assert content["method"] == "GET"
-        assert content["url"] == self.base_url + "/fake/echo"
-        assert m is not None  # content matches multipart for the created file
-        assert content["headers"]["Content-Type"] == "multipart/form-data; boundary=" + m[1]
-
-
-# pylint: disable=protected-access
-class TestJsonSerializer:
-    _serializer = https.JsonSerializer()
-
-    def test_get_accept_types(self):
-        ctypes = "application/json, application/x-javascript, text/javascript, text/x-javascript, text/x-json"
-        assert ctypes == self._serializer.get_accept_types()
-
-    def test_loads_pass(self):
-        input_str = '{"data": {"key1": "value1", "key2": "value2"}, "errors": {}}'
-        exp_output = {"key1": "value1", "key2": "value2"}
-
-        response = Response()
-        response._content = input_str.encode("utf-8")
-
-        act_output = self._serializer.loads(response)
-
-        assert act_output == exp_output
-
-    def test_loads_not_json(self):
-        input_str = "There was an error with the request"
-        exp_output = {"errors": b"There was an error with the request"}
-
-        response = Response()
-        response._content = input_str.encode("utf-8")
-
-        act_output = self._serializer.loads(response)
-
-        assert act_output == exp_output
-
-    def test_loads_not_unicode(self):
-        input_str = '{"data": {"key1": "value1", "key2": "value2"}, "errors": {}}\x80'
-        exp_output = {"errors": input_str.encode("utf-8")}
-
-        response = Response()
-        response._content = input_str.encode("utf-8")
-
-        act_output = self._serializer.loads(response)
-
-        assert act_output == exp_output
-
-    def test_loads_errors_pass(self):
-        input_str = (
-            '{"data": {}, "errors": ["missing required param 1", "missing required param 2"]}'
-        )
-        exp_output = ["missing required param 1", "missing required param 2"]
-
-        response = Response()
-        response._content = input_str.encode("utf-8")
-
-        act_output = self._serializer.loads_errors(response)
-
-        assert act_output == exp_output
-
-    def test_loads_errors_not_json(self):
-        input_str = (
-            '{"data": {} "errors": ["missing required param 1", "missing required param 2"]}'
-        )
-        exp_output = {
-            "errors": b'{"data": {} "errors": ["missing required param 1", "missing required param 2"]}'
+        api = await connect(user="root@pam", password="secret")
+        api._backend.auth.birth_time = time.monotonic() - 10_000
+
+        await api.version.get()
+
+        assert [login["password"] for login in server.logins] == ["secret", TICKET, "secret"]
+        assert server.received()[0].headers["Cookie"] == "PVEAuthCookie=new"
+
+    @pytest.mark.parametrize(
+        "challenge",
+        [
+            {"ticket": "PVE:!tfa!abc", "CSRFPreventionToken": "x", "NeedTFA": 1},
+            {"ticket": "PVE:!tfa!abc", "CSRFPreventionToken": "x"},
+        ],
+    )
+    async def test_two_factors(self, server, connect, challenge):
+        server.on("POST", "/access/ticket", challenge, TOKENS)
+        api = await connect(user="root@pam", password="secret", otp="123456")
+
+        assert server.logins[1] == {
+            "username": "root@pam",
+            "tfa-challenge": "PVE:!tfa!abc",
+            "password": "totp:123456",
         }
+        assert await api.get_tokens() == (TICKET, "csrf")
 
-        response = Response()
-        response._content = input_str.encode("utf-8")
+    async def test_two_factors_type(self, server, connect):
+        challenge = {"ticket": "PVE:!tfa!abc", "CSRFPreventionToken": "x", "NeedTFA": 1}
+        server.on("POST", "/access/ticket", challenge, TOKENS)
+        await connect(user="root@pam", password="secret", otp="abc", otptype="recovery")
 
-        act_output = self._serializer.loads_errors(response)
+        assert server.logins[1]["password"] == "recovery:abc"
 
-        assert act_output == exp_output
+    async def test_two_factors_missing(self, server, connect):
+        challenge = {"ticket": "PVE:!tfa!abc", "CSRFPreventionToken": "x", "NeedTFA": 1}
+        server.on("POST", "/access/ticket", challenge)
 
-    def test_loads_errors_not_unicode(self):
-        input_str = (
-            '{"data": {}, "errors": ["missing required param 1", "missing required param 2"]}\x80'
+        with pytest.raises(AuthenticationError, match="missing Two Factor"):
+            await connect(user="root@pam", password="secret")
+
+    async def test_ticket_in_a_cookie(self, server, connect):
+        answer = web.json_response({"data": {"username": "u", "CSRFPreventionToken": "csrf"}})
+        answer.set_cookie("__Host-PDMAuthCookie", "PDM:root@pam:123")
+        server.on("POST", "/access/ticket", answer)
+
+        api = await connect(user="root@pam", password="secret", service="PDM")
+        await api.version.get()
+
+        assert server.received()[0].headers["Cookie"] == "PDMAuthCookie=PDM:root@pam:123"
+
+
+class TestTLS:
+    async def test_unknown_certificate_is_refused(self, server, connect):
+        api = await connect(verify_ssl=True)
+        with pytest.raises(aiohttp.ClientConnectorCertificateError):
+            await api.version.get()
+
+    async def test_password_with_verification(self, server, connect):
+        with pytest.raises(aiohttp.ClientConnectorCertificateError):
+            await connect(user="root@pam", password="secret", verify_ssl=True)
+
+    async def test_no_verification(self, server, connect):
+        server.on("POST", "/access/ticket", TOKENS)
+        api = await connect(user="root@pam", password="secret", verify_ssl=False)
+        assert await api.version.get() is None
+
+    async def test_client_certificate(self, certificate, connect, server):
+        strict = FakeProxmox(certificate)
+        await strict.start(require_client_cert=True)
+        strict.on("POST", "/access/ticket", TOKENS)
+        options = {"user": "root@pam", "password": "secret", "verify_ssl": str(certificate)}
+
+        try:
+            for cert in (str(certificate), (str(certificate), str(certificate))):
+                api = await ProxmoxAPI.create(f"127.0.0.1:{strict.port}", cert=cert, **options)
+                await api.version.get()
+                await api.close()
+            assert len(strict.received()) == 2
+
+            with pytest.raises(aiohttp.ClientError):
+                await ProxmoxAPI.create(f"127.0.0.1:{strict.port}", **options)
+        finally:
+            await strict.stop()
+
+    @pytest.mark.parametrize("as_dict", [True, False])
+    async def test_proxy(self, server, connect, as_dict):
+        tunnels = []
+
+        async def pipe(reader, writer):
+            with suppress(ConnectionError):
+                while data := await reader.read(65536):
+                    writer.write(data)
+            writer.close()
+
+        async def handle(reader, writer):
+            tunnels.append((await reader.readuntil(b"\r\n\r\n")).split(b"\r\n")[0].decode())
+            up_reader, up_writer = await asyncio.open_connection("127.0.0.1", server.port)
+            writer.write(b"HTTP/1.1 200 OK\r\n\r\n")
+            await asyncio.gather(pipe(reader, up_writer), pipe(up_reader, writer))
+
+        proxy = await asyncio.start_server(handle, "127.0.0.1", 0)
+        url = f"http://127.0.0.1:{proxy.sockets[0].getsockname()[1]}"
+        server.on("POST", "/access/ticket", TOKENS)
+
+        api = await connect(
+            user="root@pam", password="secret", proxies={"https": url} if as_dict else url
         )
-        exp_output = {"errors": input_str.encode("utf-8")}
+        await api.version.get()
+        await api.close()
+        proxy.close()
 
-        response = Response()
-        response._content = input_str.encode("utf-8")
-
-        act_output = self._serializer.loads_errors(response)
-
-        assert act_output == exp_output
+        assert tunnels == [f"CONNECT 127.0.0.1:{server.port} HTTP/1.1"] * 2
 
 
-@pytest.fixture(params=(False, True))
-def toolbelt_on_off(request, monkeypatch):
-    """
-    runs test twice, once with importing of 'requests_toolbelt' to be allowed
-    and one with it disabled. Returns True if module is available, False if blocked.
-    """
-    if not request.param:
-        # ran once with requests_toolbelt available and once with it removed
-        monkeypatch.setitem(sys.modules, "requests_toolbelt", None)
-    return request.param
+class FlakyConnector(aiohttp.TCPConnector):
+    """Connector whose first connections fail before anything is sent."""
+
+    failures = 1
+
+    async def connect(self, req, traces, timeout):
+        if self.failures:
+            self.failures -= 1
+            raise aiohttp.ClientConnectorError(req.connection_key, OSError("refused"))
+        return await super().connect(req, traces, timeout)
 
 
-@pytest.fixture
-def shrink_thresholds():
-    with mock.patch("proxmoxer.backends.https.STREAMING_SIZE_THRESHOLD", 100), mock.patch(
-        "proxmoxer.backends.https.SSL_OVERFLOW_THRESHOLD", 1000
-    ):
-        yield
+class TestRetries:
+    async def test_read_is_retried(self, server, proxmox):
+        server.on("GET", "/version", DROP, DROP, {"version": "9"})
+        assert await proxmox.version.get() == {"version": "9"}
+
+    async def test_read_gives_up(self, server, proxmox):
+        server.on("GET", "/version", DROP)
+        with pytest.raises(aiohttp.ClientError):
+            await proxmox.version.get()
+
+    async def test_read_timeout_is_retried(self, server, connect):
+        api = await connect(timeout=0.5)
+        server.on("GET", "/version", 1.0, {"version": "9"})
+        assert await api.version.get() == {"version": "9"}
+
+    @pytest.mark.parametrize("method", ["post", "put", "delete"])
+    async def test_write_is_sent_once(self, server, proxmox, method):
+        """The server closes the connection: the change may have been applied."""
+        server.on(method.upper(), "/rules/3", DROP)
+
+        # Neither on a new connection nor on one that was already used
+        for _ in range(2):
+            await proxmox.version.get()
+            server.requests.clear()
+            with pytest.raises(aiohttp.ClientError):
+                await getattr(proxmox.rules(3), method)()
+            assert len(server.requests) == 1
+
+    @pytest.mark.parametrize("method", ["post", "put", "delete"])
+    async def test_write_timeout_is_not_retried(self, server, connect, method):
+        api = await connect(timeout=0.3)
+        server.on(method.upper(), "/rules/3", 0.6)
+
+        with pytest.raises(asyncio.TimeoutError):
+            await getattr(api.rules(3), method)()
+
+        await asyncio.sleep(0.4)
+        assert len(server.requests) == 1
+
+    @pytest.mark.parametrize("method", ["GET", "POST", "PUT", "DELETE"])
+    async def test_failed_connection_is_retried(self, server, connect, method):
+        api = await connect()
+        session = https.ProxmoxHttpSession(
+            api._backend.auth,
+            connector=FlakyConnector(ssl=https.build_ssl(str(server.certificate))),
+        )
+        url = api._backend.get_base_url() + "/version"
+
+        assert (await session.request(method, url)).status_code == 200
+        await session.close()
+        assert len(server.requests) == 1
+
+    async def test_upload_after_a_failed_connection(self, server, connect):
+        api = await connect()
+        session = https.ProxmoxHttpSession(
+            api._backend.auth,
+            connector=FlakyConnector(ssl=https.build_ssl(str(server.certificate))),
+        )
+        await session.request(
+            "POST", api._backend.get_base_url() + "/upload", data={"filename": io.BytesIO(b"data")}
+        )
+        await session.close()
+
+        (request,) = server.requests
+        assert parse_multipart(request)[0][1] == b"data"
+
+    async def test_error_status_is_not_retried(self, server, proxmox):
+        server.on("GET", "/version", error(500, "failed"))
+        with pytest.raises(Exception, match="failed"):
+            await proxmox.version.get()
+        assert len(server.requests) == 1
 
 
-@pytest.fixture
-def apply_none_service():
-    serv = {
-        "NONE": {
-            "supported_backends": [],
-            "supported_https_auths": [],
-            "default_port": 1234,
-        }
-    }
+class TestSession:
+    async def test_connections(self, server, proxmox):
+        for _ in range(3):
+            await proxmox.version.get()
+        for _ in range(3):
+            await proxmox.version.post()
 
-    with mock.patch("proxmoxer.core.SERVICES", serv), mock.patch(
-        "proxmoxer.backends.https.SERVICES", serv
-    ):
-        yield
+        assert len({r.client_port for r in server.received("GET")}) == 1
+        assert len({r.client_port for r in server.received("POST")}) == 3
+
+    async def test_closed(self, proxmox):
+        await proxmox.version.get()
+        await proxmox.close()
+        with pytest.raises(ProxmoxConnectionError):
+            await proxmox.version.get()
+
+    @pytest.mark.parametrize("command", ["echo 'hello world'", ["echo", "hello world"]])
+    async def test_agent_exec(self, server, proxmox, command, monkeypatch):
+        monkeypatch.setattr(https.platform, "platform", lambda: "Linux")
+        await proxmox.nodes("n").qemu(100).agent.exec.post(command=command)
+        assert server.received()[0].form == {"command": ["echo", "hello world"]}
+
+    async def test_answer_that_is_not_utf8(self, server, proxmox):
+        server.on("GET", "/version", web.Response(status=500, body=b"\xff\xfe"))
+        with pytest.raises(Exception, match="500"):
+            await proxmox.version.get()
+
+
+class TestUpload:
+    async def test_file(self, server, proxmox, tmp_path):
+        path = tmp_path / "debian.iso"
+        path.write_bytes(b"content" * 1000)
+
+        with path.open("rb") as file_obj:
+            await proxmox.storage("local").upload.post(filename=file_obj, content="iso", n=[1, 2])
+
+        parts = parse_multipart(server.received()[0])
+        # Proxmox needs the file to be the last field
+        assert [re.search('name="(.+?)"', head).group(1) for head, _ in parts] == [
+            "content",
+            "n",
+            "n",
+            "filename",
+        ]
+        head, content = parts[-1]
+        assert content == b"content" * 1000
+        assert 'filename="debian.iso"' in head
+        assert "application/octet-stream" in head
+        assert tmp_path.name not in head
+
+    @pytest.mark.parametrize(
+        "make_value",
+        [lambda f: ("other.iso", f), lambda f: ["other.iso", f]],
+    )
+    async def test_explicit_name(self, server, proxmox, make_value):
+        await proxmox.upload.post(filename=make_value(io.BytesIO(b"x")))
+        assert 'filename="other.iso"' in parse_multipart(server.received()[0])[0][0]
+
+    async def test_temporary_file(self, server, proxmox):
+        with tempfile.TemporaryFile() as file_obj:
+            file_obj.write(b"abc")
+            file_obj.seek(0)
+            await proxmox.upload.post(filename=file_obj)
+        assert parse_multipart(server.received()[0])[0][1] == b"abc"
+
+    async def test_slow_upload(self, server, connect):
+        """The timeout of the requests does not limit the time to send a file."""
+        api = await connect(timeout=0.3)
+        server.on("POST", "/upload", 0.6)
+        await api.upload.post(filename=io.BytesIO(b"x"))
+
+
+class TestGetFileSize:
+    @pytest.mark.parametrize("size", [0, 100, 10 * 1024 * 1024])
+    @pytest.mark.parametrize("position", [0, 0.5, 1])
+    def test_size(self, size, position):
+        file_obj = io.BytesIO(b"a" * size)
+        file_obj.seek(int(size * position))
+
+        assert https.get_file_size(file_obj) == size
+        assert file_obj.tell() == int(size * position)

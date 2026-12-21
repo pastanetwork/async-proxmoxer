@@ -4,7 +4,9 @@ NodeManager Example - VM/Container Management and Node Operations
 This example demonstrates node-specific operations including VM/container
 lifecycle, snapshots, QEMU guest agent, storage, and services.
 """
+
 import asyncio
+
 from proxmoxer import ProxmoxAPI
 from proxmoxer.helpers import NodeManager, VMType
 
@@ -32,22 +34,21 @@ async def main():
 
     # Get node status
     status = await node.get_status()
-    print(f"Node: {status.node}")
-    print(f"Status: {status.status}")
+    print(f"Version: {status.pveversion}")
     print(f"Uptime: {status.uptime} seconds")
-    print(f"CPU Usage: {status.cpu:.1%} of {status.maxcpu} cores")
-    print(f"Memory: {status.mem:,} / {status.maxmem:,} bytes")
-    print(f"Disk: {status.disk:,} / {status.maxdisk:,} bytes")
+    print(f"CPU Usage: {status.cpu:.1%} of {status.cpuinfo.cpus} CPUs")
+    print(f"Memory: {status.memory.used:,} / {status.memory.total:,} bytes")
+    print(f"Disk: {status.rootfs.used:,} / {status.rootfs.total:,} bytes")
 
     # Get version
     version = await node.get_version()
-    print(f"\nProxmox Version: {version.get('version', 'N/A')}")
-    print(f"Release: {version.get('release', 'N/A')}")
+    print(f"\nProxmox Version: {version.version}")
+    print(f"Release: {version.release}")
 
     # Get time
     time_info = await node.get_time()
-    print(f"\nNode time: {time_info.get('localtime', 'N/A')}")
-    print(f"Timezone: {time_info.get('timezone', 'N/A')}")
+    print(f"\nNode time: {time_info.localtime}")
+    print(f"Timezone: {time_info.timezone}")
 
     # ========================================
     # 2. LIST VMs AND CONTAINERS
@@ -261,14 +262,13 @@ async def main():
 
         # Execute command
         print("\n[Execute Command via Agent]")
-        exec_result = await node.agent_exec(999, ["ls", "-la", "/tmp"])
-        pid = exec_result.get("pid")
-        print(f"Command executed, PID: {pid}")
+        exec_result = await node.agent_exec(999, ["ls", "-la", "/etc"])
+        print(f"Command executed, PID: {exec_result.pid}")
 
         # Check execution status
         await asyncio.sleep(1)
-        status = await node.agent_exec_status(999, pid)
-        print(f"Command status: {status}")
+        command = await node.agent_exec_status(999, exec_result.pid)
+        print(f"Command status: {command}")
 
     except Exception as e:
         print(f"Guest agent not available or error: {e}")
@@ -289,10 +289,10 @@ async def main():
 
     # Get storage status
     print("\n[Storage Status]")
-    status = await node.get_storage_status("local")
-    print(f"Local storage:")
-    print(f"  Active: {status.get('active', 'N/A')}")
-    print(f"  Type: {status.get('type', 'N/A')}")
+    local = await node.get_storage_status("local")
+    print("Local storage:")
+    print(f"  Active: {local.get('active', 'N/A')}")
+    print(f"  Type: {local.get('type', 'N/A')}")
 
     # List storage content
     print("\n[Storage Content]")
@@ -435,6 +435,7 @@ async def main():
                 print(f"    Issuer: {cert.issuer}")
             if cert.notafter:
                 from datetime import datetime
+
                 expiry = datetime.fromtimestamp(cert.notafter)
                 print(f"    Expires: {expiry.strftime('%Y-%m-%d')}")
     except Exception as e:

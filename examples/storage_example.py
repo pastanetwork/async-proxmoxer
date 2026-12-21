@@ -4,9 +4,11 @@ StorageManager Example - Storage Configuration
 This example demonstrates storage backend configuration for NFS, CIFS,
 LVM, ZFS, Ceph, PBS, and more.
 """
+
 import asyncio
+
 from proxmoxer import ProxmoxAPI
-from proxmoxer.helpers import StorageManager, StorageType, ContentType
+from proxmoxer.helpers import ContentType, StorageManager, StorageType
 
 
 async def main():
@@ -52,7 +54,6 @@ async def main():
         server="192.168.1.100",
         export="/mnt/backup",
         content=[ContentType.BACKUP, ContentType.ISO, ContentType.VZTMPL],
-        maxfiles=10,
         prune_backups="keep-last=7,keep-weekly=4,keep-monthly=3",
         options="vers=4",
     )
@@ -93,7 +94,6 @@ async def main():
         storage="local-backup",
         path="/mnt/local-backup",
         content=[ContentType.BACKUP],
-        maxfiles=5,
         prune_backups="keep-last=5,keep-weekly=2",
         shared=False,
     )
@@ -181,7 +181,6 @@ async def main():
         password="SecurePassword",
         fingerprint="AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD",
         content=[ContentType.BACKUP],
-        maxfiles=10,
         prune_backups="keep-last=10,keep-weekly=4,keep-monthly=6",
     )
     print("Created PBS storage: pbs-backup")
@@ -194,7 +193,6 @@ async def main():
 
     await storage_mgr.update_storage(
         storage="nfs-backup",
-        maxfiles=15,
         prune_backups="keep-last=10,keep-weekly=5,keep-monthly=6",
     )
     print("Updated NFS storage settings")

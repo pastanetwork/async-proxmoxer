@@ -1,34 +1,99 @@
 """
 Async HTTPS backend for Proxmoxer using aiohttp.
 
-Provides high-performance async HTTP communication with Proxmox services
-including authentication, file uploads, and connection pooling.
+Provides async HTTP communication with Proxmox services including
+authentication, file uploads, and connection pooling.
 """
+
+from __future__ import annotations
 
 __author__ = "Oleg Butovich"
 __copyright__ = "(c) Oleg Butovich 2013-2024"
 __license__ = "MIT"
 
 import asyncio
-import io
 import logging
 import os
 import platform
+import ssl
 import time
 from shlex import split as shell_split
-from typing import Any
+from typing import IO, Any
+from urllib.parse import urlencode
 
 import aiohttp
 
-from ..core import SERVICES
+from ..core import SERVICES, as_file
 from ..exceptions import AuthenticationError, ConfigurationError
-from ..retry import retry_async
+from ..exceptions import ConnectionError as ProxmoxConnectionError
+from ..retry import RetryStrategy, retry_call
 from ..serializers import JsonSerializer, get_serializer
 
 logger = logging.getLogger(__name__)
 
-STREAMING_SIZE_THRESHOLD = 10 * 1024 * 1024  # 10 MiB
-SSL_OVERFLOW_THRESHOLD = 2147483135  # 2^31 - 1 - 512
+RETRY_STRATEGY = RetryStrategy(max_attempts=3, initial_delay=0.5)
+
+
+def build_ssl(
+    verify_ssl: bool | str | ssl.SSLContext = True,
+    cert: str | tuple[str, str] | None = None,
+) -> bool | ssl.SSLContext:
+    """
+    Build the value of the "ssl" argument of aiohttp.
+
+    Args:
+        verify_ssl: True to use the system CAs, False to accept any certificate,
+            a path to a CA file or directory, or a ready-made SSLContext
+        cert: Client certificate: a PEM file holding the certificate and its key,
+            or a (certificate, key) tuple
+
+    Returns:
+        True or False when aiohttp's own default is enough, an SSLContext otherwise
+    """
+    if isinstance(verify_ssl, ssl.SSLContext):
+        if cert is not None:
+            raise ConfigurationError(
+                "Load the client certificate into the SSLContext instead of using cert",
+                option="cert",
+            )
+        return verify_ssl
+
+    if cert is None and isinstance(verify_ssl, bool):
+        return verify_ssl
+
+    context = ssl.create_default_context()
+    if isinstance(verify_ssl, (str, os.PathLike)):
+        is_dir = os.path.isdir(verify_ssl)
+        context = ssl.create_default_context(
+            cafile=None if is_dir else verify_ssl,
+            capath=verify_ssl if is_dir else None,
+        )
+    elif not verify_ssl:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+
+    if cert is not None:
+        if isinstance(cert, (str, os.PathLike)):
+            context.load_cert_chain(cert)
+        else:
+            context.load_cert_chain(*cert)
+
+    return context
+
+
+def get_proxy(proxies: str | dict[str, str] | None) -> str | None:
+    """
+    Get the proxy URL to use for HTTPS requests.
+
+    Args:
+        proxies: Proxy URL, or a dictionary by scheme such as {"https": "http://proxy:3128"}
+
+    Returns:
+        Proxy URL or None
+    """
+    if isinstance(proxies, dict):
+        return proxies.get("https") or proxies.get("all")
+    return proxies
 
 
 class ProxmoxHTTPAuthBase:
@@ -39,22 +104,29 @@ class ProxmoxHTTPAuthBase:
         *,
         timeout: float = 5.0,
         service: str = "PVE",
-        verify_ssl: bool = True,
-        cert: Any | None = None,
+        verify_ssl: bool | str | ssl.SSLContext = True,
+        cert: str | tuple[str, str] | None = None,
+        proxies: str | dict[str, str] | None = None,
     ) -> None:
         """
         Initialize auth base.
 
         Args:
             timeout: Request timeout in seconds
-            service: Service type (PVE, PMG, PBS)
-            verify_ssl: Whether to verify SSL certificates
-            cert: Client certificate for mutual TLS
+            service: Service type (PVE, PMG, PBS, PDM)
+            verify_ssl: Certificate verification (see build_ssl)
+            cert: Client certificate for mutual TLS (see build_ssl)
+            proxies: Proxy URL or dictionary (see get_proxy)
         """
         self.timeout = aiohttp.ClientTimeout(total=timeout)
         self.service = service
         self.verify_ssl = verify_ssl
         self.cert = cert
+        self.ssl = build_ssl(verify_ssl, cert)
+        self.proxy = get_proxy(proxies)
+
+    async def initialize(self) -> None:
+        """Get ready to authenticate requests."""
 
     async def get_cookies(self) -> dict[str, str]:
         """Get cookies for authentication."""
@@ -64,15 +136,17 @@ class ProxmoxHTTPAuthBase:
         """Get auth and CSRF tokens."""
         return None, None
 
-    async def prepare_request(self, session: aiohttp.ClientSession, method: str) -> None:
+    async def get_headers(self, method: str) -> dict[str, str]:
         """
-        Prepare request with authentication.
+        Get the headers that authenticate a request.
 
         Args:
-            session: aiohttp session
             method: HTTP method
+
+        Returns:
+            Headers to add to the request
         """
-        pass
+        return {}
 
 
 class ProxmoxHTTPAuth(ProxmoxHTTPAuthBase):
@@ -80,7 +154,8 @@ class ProxmoxHTTPAuth(ProxmoxHTTPAuthBase):
     Password-based authentication with automatic ticket renewal.
 
     Proxmox uses ticket-based authentication with a 2-hour expiration.
-    This handler automatically renews tickets before they expire.
+    This handler automatically renews tickets before they expire, and logs in
+    again with the password when the ticket has already expired.
     """
 
     renew_age = 3600  # Renew after 1 hour (before 2-hour expiration)
@@ -91,6 +166,7 @@ class ProxmoxHTTPAuth(ProxmoxHTTPAuthBase):
         password: str,
         *,
         otp: str | None = None,
+        otptype: str = "totp",
         base_url: str = "",
         **kwargs: Any,
     ) -> None:
@@ -101,6 +177,7 @@ class ProxmoxHTTPAuth(ProxmoxHTTPAuthBase):
             username: Username (e.g., "root@pam")
             password: Password
             otp: One-Time Password for 2FA
+            otptype: Type of the One-Time Password ("totp", "yubico", "recovery")
             base_url: Base URL for API
             **kwargs: Additional auth options
         """
@@ -109,63 +186,82 @@ class ProxmoxHTTPAuth(ProxmoxHTTPAuthBase):
         self.username = username
         self.password = password
         self.otp = otp
+        self.otptype = otptype
 
         self.pve_auth_ticket: str = ""
         self.csrf_prevention_token: str = ""
         self.birth_time: float = 0.0
         self._lock = asyncio.Lock()
 
+    def _error(self, message: str, **context: Any) -> AuthenticationError:
+        return AuthenticationError(
+            f"Couldn't authenticate user: {message}",
+            auth_method="password",
+            username=self.username,
+            **context,
+        )
+
+    async def _request_ticket(self, **data: str) -> tuple[str, dict[str, Any]]:
+        """Send credentials and return the ticket with the rest of the answer."""
+        async with (
+            aiohttp.ClientSession(
+                timeout=self.timeout, cookie_jar=aiohttp.DummyCookieJar()
+            ) as session,
+            session.post(
+                f"{self.base_url}/access/ticket",
+                data={"username": self.username, **data},
+                ssl=self.ssl,
+                proxy=self.proxy,
+                allow_redirects=False,
+            ) as resp,
+        ):
+            if resp.status != 200:
+                raise self._error(resp.reason or "login refused", status_code=resp.status)
+
+            answer = (await resp.json(content_type=None) or {}).get("data")
+            if not answer:
+                raise self._error("empty answer from the server")
+
+            # PDM returns the ticket in a cookie, not in the body
+            ticket = answer.get("ticket") or next((c.value for c in resp.cookies.values()), None)
+            if not ticket:
+                raise self._error("no ticket in the answer from the server")
+
+            return ticket, answer
+
     async def _get_new_tokens(self, password: str | None = None, otp: str | None = None) -> None:
         """
         Acquire new authentication tokens from Proxmox.
 
         Args:
-            password: Password (or ticket for renewal)
+            password: Password (None to renew from the current ticket)
             otp: One-Time Password
         """
-        if password is None:
-            # Refresh from existing ticket
-            password = self.pve_auth_ticket
-
-        data = {"username": self.username, "password": password}
-        if otp:
-            data["otp"] = otp
-
-        # Create SSL context
-        ssl_context = (
-            aiohttp.TCPConnector(ssl=True if self.verify_ssl else False).ssl
-            if self.verify_ssl
-            else False
+        ticket, answer = await self._request_ticket(
+            password=self.pve_auth_ticket if password is None else password
         )
 
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                f"{self.base_url}/access/ticket",
-                data=data,
-                ssl=ssl_context,
-                timeout=self.timeout,
-            ) as resp:
-                response_data = (await resp.json())["data"]
+        if answer.get("NeedTFA") or "!tfa!" in ticket:
+            if otp is None:
+                raise self._error("missing Two Factor Authentication (TFA)")
+            ticket, answer = await self._request_ticket(
+                **{"tfa-challenge": ticket, "password": f"{self.otptype}:{otp}"}
+            )
 
-                if response_data is None:
-                    raise AuthenticationError(
-                        f"Couldn't authenticate user: {self.username}",
-                        auth_method="password",
-                        username=self.username,
-                    )
+        self.birth_time = time.monotonic()
+        self.pve_auth_ticket = ticket
+        self.csrf_prevention_token = answer["CSRFPreventionToken"]
 
-                if response_data.get("NeedTFA") is not None:
-                    raise AuthenticationError(
-                        "Couldn't authenticate user: missing Two Factor Authentication (TFA)",
-                        auth_method="password",
-                        username=self.username,
-                    )
+        logger.debug(f"Acquired new auth ticket for {self.username}")
 
-                self.birth_time = time.monotonic()
-                self.pve_auth_ticket = response_data["ticket"]
-                self.csrf_prevention_token = response_data["CSRFPreventionToken"]
-
-                logger.debug(f"Acquired new auth ticket for {self.username}")
+    async def _renew(self) -> None:
+        """Renew the ticket, with the password if the current one is no longer accepted."""
+        try:
+            await self._get_new_tokens()
+        except AuthenticationError:
+            if self.otp is not None:
+                raise  # a One-Time Password cannot be sent twice
+            await self._get_new_tokens(password=self.password)
 
     async def initialize(self) -> None:
         """Initialize authentication by acquiring initial token."""
@@ -179,28 +275,33 @@ class ProxmoxHTTPAuth(ProxmoxHTTPAuthBase):
         """Get auth and CSRF tokens."""
         return self.pve_auth_ticket, self.csrf_prevention_token
 
-    async def prepare_request(self, session: aiohttp.ClientSession, method: str) -> None:
+    async def get_headers(self, method: str) -> dict[str, str]:
         """
-        Prepare request with auth, refreshing token if needed.
+        Get the ticket cookie and the CSRF token, renewing the ticket if needed.
 
         Args:
-            session: aiohttp session
             method: HTTP method
+
+        Returns:
+            Headers to add to the request
         """
-        # Refresh ticket if older than renew_age
         async with self._lock:
-            time_diff = time.monotonic() - self.birth_time
+            age = time.monotonic() - self.birth_time
 
-            if time_diff >= self.renew_age:
-                logger.debug(f"Refreshing ticket (age {time_diff:.1f}s)")
-                await self._get_new_tokens()
+            if age >= self.renew_age:
+                logger.debug(f"Refreshing ticket (age {age:.1f}s)")
+                await self._renew()
 
-        # Add cookies
-        session.cookie_jar.update_cookies(await self.get_cookies())
+            # Written by hand: a cookie jar would put quotes around the ticket,
+            # which Proxmox takes as a part of it
+            cookies = await self.get_cookies()
+            headers = {"Cookie": "; ".join(f"{k}={v}" for k, v in cookies.items())}
 
-        # Add CSRF token for non-GET requests
-        if method != "GET":
-            session.headers["CSRFPreventionToken"] = self.csrf_prevention_token
+            # Only send the CSRF token when it is needed (reduce interception risk)
+            if method != "GET":
+                headers["CSRFPreventionToken"] = self.csrf_prevention_token
+
+            return headers
 
 
 class ProxmoxHTTPApiTokenAuth(ProxmoxHTTPAuthBase):
@@ -231,23 +332,23 @@ class ProxmoxHTTPApiTokenAuth(ProxmoxHTTPAuthBase):
         self.token_name = token_name
         self.token_value = token_value
 
-    async def initialize(self) -> None:
-        """No initialization needed for token auth."""
-        pass
-
-    async def prepare_request(self, session: aiohttp.ClientSession, method: str) -> None:
+    async def get_headers(self, method: str) -> dict[str, str]:
         """
-        Add API token to request headers.
+        Get the header that holds the API token.
 
         Args:
-            session: aiohttp session
             method: HTTP method
+
+        Returns:
+            Headers to add to the request
         """
         token_separator = SERVICES[self.service]["token_separator"]
-        session.headers["Authorization"] = (
-            f"{self.service}APIToken={self.username}!{self.token_name}"
-            f"{token_separator}{self.token_value}"
-        )
+        return {
+            "Authorization": (
+                f"{self.service}APIToken={self.username}!{self.token_name}"
+                f"{token_separator}{self.token_value}"
+            )
+        }
 
 
 class AsyncResponse:
@@ -286,55 +387,71 @@ class ProxmoxHttpSession:
 
     Handles:
     - Authentication
-    - Large file uploads with streaming
+    - File uploads with streaming
     - Command splitting for QEMU exec
     - Connection pooling
+    - Retries, only when replaying the request is safe
     """
 
     def __init__(
         self,
         auth: ProxmoxHTTPAuthBase,
         *,
-        verify_ssl: bool = True,
-        timeout: float = 5.0,
+        verify_ssl: bool | str | ssl.SSLContext = True,
+        timeout: float | None = 5.0,
         connector: aiohttp.BaseConnector | None = None,
+        cert: str | tuple[str, str] | None = None,
+        proxies: str | dict[str, str] | None = None,
     ) -> None:
         """
         Initialize async HTTP session.
 
         Args:
             auth: Authentication handler
-            verify_ssl: Whether to verify SSL certificates
-            timeout: Default timeout in seconds
+            verify_ssl: Certificate verification (see build_ssl)
+            timeout: Default timeout in seconds (uploads only use it to connect)
             connector: Optional custom aiohttp connector
+            cert: Client certificate for mutual TLS (see build_ssl)
+            proxies: Proxy URL or dictionary (see get_proxy)
         """
         self.auth = auth
         self.verify_ssl = verify_ssl
         self.default_timeout = aiohttp.ClientTimeout(total=timeout)
 
-        # Create SSL context
-        if connector is None:
-            ssl_context = True if verify_ssl else False
-            connector = aiohttp.TCPConnector(ssl=ssl_context, limit=100)
-
-        self._session: aiohttp.ClientSession | None = None
+        self._ssl = build_ssl(verify_ssl, cert)
+        self._proxy = get_proxy(proxies)
         self._connector = connector
+        self._sessions: dict[str, aiohttp.ClientSession] = {}
         self._closed = False
 
-    async def _get_session(self) -> aiohttp.ClientSession:
-        """Get or create aiohttp session."""
-        if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession(
-                connector=self._connector,
-                timeout=self.default_timeout,
-                headers={
-                    "Connection": "keep-alive",
-                    "Accept": ", ".join(JsonSerializer().content_types),
-                },
-            )
-        return self._session
+    def _get_session(self, method: str) -> aiohttp.ClientSession:
+        """
+        Get or create the aiohttp session for a method.
 
-    @retry_async(max_attempts=3, initial_delay=0.5)
+        Reads share kept-alive connections. Each write opens its own connection: a
+        kept-alive one can be closed by the server at the very moment the request is
+        sent, and nothing then tells whether the write was applied.
+        """
+        kind = "read" if method == "GET" else "write"
+        session = self._sessions.get(kind)
+
+        if session is None or session.closed:
+            session = aiohttp.ClientSession(
+                connector=self._connector
+                or aiohttp.TCPConnector(ssl=self._ssl, limit=100, force_close=kind == "write"),
+                connector_owner=self._connector is None,
+                cookie_jar=aiohttp.DummyCookieJar(),
+                timeout=self.default_timeout,
+                headers={"Accept": ", ".join(JsonSerializer().content_types)},
+            )
+            if kind == "write":
+                # aiohttp sends PUT and DELETE again by itself when the connection drops.
+                # Deleting "the rule at position 3" twice deletes two rules.
+                session._retry_connection = False
+            self._sessions[kind] = session
+
+        return session
+
     async def request(
         self,
         method: str,
@@ -345,80 +462,82 @@ class ProxmoxHttpSession:
         **kwargs: Any,
     ) -> AsyncResponse:
         """
-        Make async HTTP request with automatic retry.
+        Make async HTTP request.
+
+        A GET is retried after a connection error or a timeout. Any other method is
+        only retried when the connection could not be opened: past that point, the
+        server may have applied the change.
 
         Args:
             method: HTTP method
             url: Request URL
             params: Query parameters
-            data: Request body data
-            **kwargs: Additional options
+            data: Request body data. A file object, or a (filename, file object)
+                tuple, is uploaded
+            **kwargs: Additional aiohttp options
 
         Returns:
             AsyncResponse object
         """
-        session = await self._get_session()
+        if self._closed:
+            raise ProxmoxConnectionError("Session is closed")
 
-        # Prepare authentication
-        await self.auth.prepare_request(session, method)
+        method = method.upper()
+        data = dict(data or {})
 
-        # Handle file uploads and command splitting
-        files = {}
-        data = data or {}
-        total_file_size = 0
+        # Split QEMU exec commands for proper parsing (issue #89)
+        command = data.get("command")
+        if (
+            url.endswith("agent/exec")
+            and isinstance(command, str)
+            and "Windows" not in platform.platform()
+        ):
+            data["command"] = shell_split(command)
 
-        for k, v in list(data.items()):
-            # Split QEMU exec commands for proper parsing (issue #89)
-            if k == "command" and url.endswith("agent/exec"):
-                if isinstance(v, list):
-                    data[k] = v
-                elif "Windows" not in platform.platform():
-                    data[k] = shell_split(v)
+        return await retry_call(
+            lambda: self._send(method, url, params, data, **kwargs),
+            can_retry=lambda error: _can_retry(method, error),
+            strategy=RETRY_STRATEGY,
+        )
 
-            # Handle file uploads
-            if isinstance(v, io.IOBase):
-                total_file_size += get_file_size(v)
-                files[k] = v
-                del data[k]
+    async def _send(
+        self,
+        method: str,
+        url: str,
+        params: dict[str, Any] | None,
+        data: dict[str, Any],
+        *,
+        headers: dict[str, str] | None = None,
+        **kwargs: Any,
+    ) -> AsyncResponse:
+        """Send a request once."""
+        body, body_headers = _encode_body(data)
+        headers = {**body_headers, **(headers or {}), **await self.auth.get_headers(method)}
 
-        # Prepare request body
-        if files:
-            # Use multipart for file uploads
-            form_data = aiohttp.FormData()
+        if isinstance(body, aiohttp.FormData):
+            # The time to send a file depends on its size, not on the server
+            kwargs.setdefault(
+                "timeout",
+                aiohttp.ClientTimeout(total=None, sock_connect=self.default_timeout.total),
+            )
 
-            # Add regular data fields
-            for k, v in data.items():
-                form_data.add_field(k, str(v))
-
-            # Add file fields
-            for k, file_obj in files.items():
-                filename = getattr(file_obj, "name", "upload")
-                form_data.add_field(
-                    k,
-                    file_obj,
-                    filename=filename,
-                    content_type="application/octet-stream",
-                )
-
-            request_data = form_data
-        else:
-            request_data = data if data else None
-
-        # Make request
-        async with session.request(
+        async with self._get_session(method).request(
             method,
             url,
             params=params,
-            data=request_data,
+            data=body,
+            headers=headers,
+            proxy=self._proxy,
+            # Following a redirect would turn a POST into a GET
+            allow_redirects=method == "GET",
             **kwargs,
         ) as resp:
             content = await resp.read()
-            text = await resp.text()
 
             return AsyncResponse(
                 status_code=resp.status,
                 content=content,
-                text=text,
+                text=content.decode("utf-8", errors="replace"),
                 reason=resp.reason,
             )
 
@@ -429,8 +548,8 @@ class ProxmoxHttpSession:
 
         self._closed = True
 
-        if self._session and not self._session.closed:
-            await self._session.close()
+        for session in self._sessions.values():
+            await session.close()
 
         if self._connector and not self._connector.closed:
             await self._connector.close()
@@ -451,8 +570,9 @@ class Backend:
         user: str | None = None,
         password: str | None = None,
         otp: str | None = None,
+        otptype: str = "totp",
         port: int | None = None,
-        verify_ssl: bool = True,
+        verify_ssl: bool | str | ssl.SSLContext = True,
         mode: str = "json",
         timeout: float = 5.0,
         token_name: str | None = None,
@@ -460,7 +580,8 @@ class Backend:
         full_token_id: str | None = None,
         path_prefix: str | None = None,
         service: str = "PVE",
-        cert: Any | None = None,
+        cert: str | tuple[str, str] | None = None,
+        proxies: str | dict[str, str] | None = None,
     ) -> None:
         """
         Initialize HTTPS backend.
@@ -470,17 +591,20 @@ class Backend:
             user: Username (e.g., "root@pam")
             password: Password
             otp: One-Time Password for 2FA
+            otptype: Type of the One-Time Password ("totp", "yubico", "recovery")
             port: Port (default: service-specific)
-            verify_ssl: Whether to verify SSL certificates
+            verify_ssl: True, False, a path to a CA file or directory, or an SSLContext
             mode: Response mode (json)
-            timeout: Request timeout in seconds
+            timeout: Request timeout in seconds (file uploads only use it to connect)
             token_name: API token name (requires user parameter)
             token_value: API token value (UUID)
             full_token_id: Full API token ID in format "user@realm!tokenname"
                           (convenient alternative to separate user+token_name)
             path_prefix: URL path prefix for reverse proxy
-            service: Service type (PVE, PMG, PBS)
-            cert: Client certificate for mutual TLS
+            service: Service type (PVE, PMG, PBS, PDM)
+            cert: Client certificate for mutual TLS: path to a PEM file, or a
+                (certificate, key) tuple
+            proxies: Proxy URL, or a dictionary such as {"https": "http://proxy:3128"}
 
         Examples:
             # Method 1: Separate user and token_name
@@ -490,6 +614,7 @@ class Backend:
             Backend(host="pve.local", full_token_id="root@pam!mytoken", token_value="uuid")
         """
         self.cert = cert
+        self.proxies = proxies
         self.mode = mode
 
         # Parse host and port
@@ -520,6 +645,15 @@ class Backend:
             user, token_name = full_token_id.split("!", 1)
 
         # Setup authentication
+        auth_options: dict[str, Any] = {
+            "verify_ssl": verify_ssl,
+            "timeout": timeout,
+            "service": service,
+            "cert": cert,
+            "proxies": proxies,
+        }
+        self.auth: ProxmoxHTTPAuthBase
+
         if token_name is not None:
             if "token" not in SERVICES[service]["supported_https_auths"]:
                 raise ConfigurationError(
@@ -528,14 +662,8 @@ class Backend:
                     value=token_name,
                 )
 
-            self.auth: ProxmoxHTTPAuthBase = ProxmoxHTTPApiTokenAuth(
-                user or "",
-                token_name,
-                token_value or "",
-                verify_ssl=verify_ssl,
-                timeout=timeout,
-                service=service,
-                cert=cert,
+            self.auth = ProxmoxHTTPApiTokenAuth(
+                user or "", token_name, token_value or "", **auth_options
             )
         elif password is not None:
             if "password" not in SERVICES[service]["supported_https_auths"]:
@@ -548,11 +676,9 @@ class Backend:
                 user or "",
                 password,
                 otp=otp,
+                otptype=otptype,
                 base_url=self.base_url,
-                verify_ssl=verify_ssl,
-                timeout=timeout,
-                service=service,
-                cert=cert,
+                **auth_options,
             )
         else:
             raise ConfigurationError(
@@ -573,7 +699,9 @@ class Backend:
             self._session = ProxmoxHttpSession(
                 self.auth,
                 verify_ssl=self.auth.verify_ssl,
-                timeout=self.auth.timeout.total if hasattr(self.auth.timeout, "total") else 5.0,
+                timeout=self.auth.timeout.total,
+                cert=self.cert,
+                proxies=self.proxies,
             )
         return self._session
 
@@ -595,7 +723,66 @@ class Backend:
             await self._session.close()
 
 
-def get_file_size(file_obj: io.IOBase) -> int:
+def _can_retry(method: str, error: Exception) -> bool:
+    """Tell whether a failed request can be sent again without any side effect."""
+    if isinstance(error, aiohttp.ClientSSLError):
+        return False  # a refused certificate stays refused
+    if isinstance(error, (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError)):
+        return True  # the request never left
+    return method == "GET" and isinstance(
+        error,
+        (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, asyncio.TimeoutError),
+    )
+
+
+def split_file(value: Any) -> tuple[str, IO[bytes]] | None:
+    """
+    Get the name and the file object of a value to upload.
+
+    Args:
+        value: Parameter value
+
+    Returns:
+        (filename, file object), or None if the value is not a file
+    """
+    if isinstance(value, (list, tuple)):
+        if len(value) == 2 and (file_obj := as_file(value[1])) is not None:
+            return str(value[0]), file_obj
+        return None
+
+    file_obj = as_file(value)
+    if file_obj is None:
+        return None
+
+    name = getattr(value, "name", None)
+    # The name of a temporary file can be a number (its descriptor)
+    return (os.path.basename(name) if isinstance(name, str) else "") or "upload", file_obj
+
+
+def _encode_body(data: dict[str, Any]) -> tuple[str | aiohttp.FormData | None, dict[str, str]]:
+    """Encode the body of a request, and return it with its headers."""
+    files = {k: file for k, v in data.items() if (file := split_file(v))}
+
+    if not files:
+        if not data:
+            return None, {}
+        return (
+            urlencode(data, doseq=True),
+            {"Content-Type": "application/x-www-form-urlencoded"},
+        )
+
+    # Proxmox reads the fields up to the file: the file must come last
+    form = aiohttp.FormData()
+    for k, v in data.items():
+        if k not in files:
+            for item in v if isinstance(v, (list, tuple)) else [v]:
+                form.add_field(k, str(item))
+    for k, (filename, file_obj) in files.items():
+        form.add_field(k, file_obj, filename=filename, content_type="application/octet-stream")
+    return form, {}
+
+
+def get_file_size(file_obj: IO[bytes]) -> int:
     """
     Get total size of file object without changing cursor position.
 
@@ -614,7 +801,7 @@ def get_file_size(file_obj: io.IOBase) -> int:
 
 __all__ = [
     "Backend",
-    "ProxmoxHTTPAuth",
     "ProxmoxHTTPApiTokenAuth",
+    "ProxmoxHTTPAuth",
     "ProxmoxHttpSession",
 ]

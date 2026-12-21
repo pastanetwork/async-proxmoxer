@@ -4,15 +4,17 @@ FirewallManager Example - Firewall Rules and Configuration
 This example demonstrates firewall management including rules, IP sets,
 aliases, and logging.
 """
+
 import asyncio
+
 from proxmoxer import ProxmoxAPI
 from proxmoxer.helpers import (
+    FirewallLogLevel,
     FirewallManager,
+    FirewallProtocol,
     FirewallRule,
     FirewallRuleAction,
     FirewallRuleType,
-    FirewallProtocol,
-    FirewallLogLevel,
 )
 
 

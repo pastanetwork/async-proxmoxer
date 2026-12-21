@@ -1,223 +1,142 @@
-__author__ = "John Hollowell"
-__copyright__ = "(c) John Hollowell 2022"
-__license__ = "MIT"
-
-import logging
+import asyncio
+import time
 
 import pytest
 
-from proxmoxer import ProxmoxAPI
+from proxmoxer import TaskError
+from proxmoxer import TimeoutError as ProxmoxTimeoutError
 from proxmoxer.tools import Tasks
 
-from ..api_mock import mock_pve  # pylint: disable=unused-import # noqa: F401
+from ..fake_proxmox import DROP, error
+
+UPID = "UPID:node1:000FF1FD:10F9374C:630D702C:vzdump:110:root@pam:"
+TASK = f"/nodes/node1/tasks/{UPID}"
+RUNNING = {"upid": UPID, "status": "running"}
 
 
-class TestBlockingStatus:
-    def test_basic(self, mocked_prox, caplog):
-        caplog.set_level(logging.DEBUG, logger="proxmoxer.core")
+def stopped(exit_status):
+    return {"upid": UPID, "status": "stopped", "exitstatus": exit_status}
 
-        status = Tasks.blocking_status(
-            mocked_prox, "UPID:node1:000FF1FD:10F9374C:630D702C:vzdump:110:root@pam:done"
-        )
 
-        assert status == {
-            "upid": "UPID:node1:000FF1FD:10F9374C:630D702C:vzdump:110:root@pam:done",
-            "starttime": 1661825068,
-            "user": "root@pam",
-            "type": "vzdump",
-            "pstart": 284768076,
-            "status": "stopped",
-            "exitstatus": "OK",
-            "pid": 1044989,
-            "id": "110",
-            "node": "node1",
-        }
-        assert caplog.record_tuples == [
-            (
-                "proxmoxer.core",
-                20,
-                "GET https://1.2.3.4:1234/api2/json/nodes/node1/tasks/UPID:node1:000FF1FD:10F9374C:630D702C:vzdump:110:root@pam:done/status",
-            ),
-            (
-                "proxmoxer.core",
-                10,
-                'Status code: 200, output: b\'{"data": {"upid": "UPID:node1:000FF1FD:10F9374C:630D702C:vzdump:110:root@pam:done", "starttime": 1661825068, "user": "root@pam", "type": "vzdump", "pstart": 284768076, "status": "stopped", "exitstatus": "OK", "pid": 1044989, "id": "110", "node": "node1"}}\'',
-            ),
-        ]
+class TestWaitForTask:
+    async def test_success(self, server, proxmox):
+        server.on("GET", f"{TASK}/status", RUNNING, RUNNING, stopped("OK"))
+        result = await Tasks.wait_for_task(proxmox, UPID, polling_interval=0.01)
+        assert result == stopped("OK")
+        assert len(server.received()) == 3
 
-    def test_zeroed(self, mocked_prox, caplog):
-        caplog.set_level(logging.DEBUG, logger="proxmoxer.core")
+    async def test_warnings_are_not_a_failure(self, server, proxmox):
+        server.on("GET", f"{TASK}/status", stopped("WARNINGS: 1"))
+        result = await Tasks.wait_for_task(proxmox, UPID)
+        assert result["exitstatus"] == "WARNINGS: 1"
 
-        status = Tasks.blocking_status(
-            mocked_prox, "UPID:node:00000000:00000000:00000000:task:id:root@pam:comment"
-        )
+    async def test_failure_is_reported_at_once(self, server, proxmox):
+        server.on("GET", f"{TASK}/status", stopped("interrupted by signal"))
+        start = time.monotonic()
 
-        assert status == {
-            "upid": "UPID:node:00000000:00000000:00000000:task:id:root@pam:comment",
-            "node": "node",
-            "pid": 0,
-            "pstart": 0,
-            "starttime": 0,
-            "type": "task",
-            "id": "id",
-            "user": "root@pam",
-            "status": "stopped",
-            "exitstatus": "OK",
-        }
-        assert caplog.record_tuples == [
-            (
-                "proxmoxer.core",
-                20,
-                "GET https://1.2.3.4:1234/api2/json/nodes/node/tasks/UPID:node:00000000:00000000:00000000:task:id:root@pam:comment/status",
-            ),
-            (
-                "proxmoxer.core",
-                10,
-                'Status code: 200, output: b\'{"data": {"upid": "UPID:node:00000000:00000000:00000000:task:id:root@pam:comment", "node": "node", "pid": 0, "pstart": 0, "starttime": 0, "type": "task", "id": "id", "user": "root@pam", "status": "stopped", "exitstatus": "OK"}}\'',
-            ),
-        ]
+        with pytest.raises(TaskError, match="interrupted by signal") as exc_info:
+            await Tasks.wait_for_task(proxmox, UPID)
 
-    def test_killed(self, mocked_prox, caplog):
-        caplog.set_level(logging.DEBUG, logger="proxmoxer.core")
+        assert exc_info.value.upid == UPID
+        assert exc_info.value.task_status == "interrupted by signal"
+        assert len(server.received()) == 1
+        assert time.monotonic() - start < 1
 
-        status = Tasks.blocking_status(
-            mocked_prox, "UPID:node1:000FF1FD:10F9374C:630D702C:vzdump:110:root@pam:stopped"
-        )
+    async def test_timeout(self, server, proxmox):
+        server.on("GET", f"{TASK}/status", RUNNING)
+        start = time.monotonic()
+        with pytest.raises(ProxmoxTimeoutError):
+            await Tasks.wait_for_task(proxmox, UPID, timeout=0.2, polling_interval=60)
+        assert time.monotonic() - start < 2
 
-        assert status == {
-            "upid": "UPID:node1:000FF1FD:10F9374C:630D702C:vzdump:110:root@pam:stopped",
-            "starttime": 1661825068,
-            "user": "root@pam",
-            "type": "vzdump",
-            "pstart": 284768076,
-            "status": "stopped",
-            "exitstatus": "interrupted by signal",
-            "pid": 1044989,
-            "id": "110",
-            "node": "node1",
-        }
-        assert caplog.record_tuples == [
-            (
-                "proxmoxer.core",
-                20,
-                "GET https://1.2.3.4:1234/api2/json/nodes/node1/tasks/UPID:node1:000FF1FD:10F9374C:630D702C:vzdump:110:root@pam:stopped/status",
-            ),
-            (
-                "proxmoxer.core",
-                10,
-                'Status code: 200, output: b\'{"data": {"upid": "UPID:node1:000FF1FD:10F9374C:630D702C:vzdump:110:root@pam:stopped", "starttime": 1661825068, "user": "root@pam", "type": "vzdump", "pstart": 284768076, "status": "stopped", "exitstatus": "interrupted by signal", "pid": 1044989, "id": "110", "node": "node1"}}\'',
-            ),
-        ]
+    async def test_lost_connection(self, server, proxmox):
+        server.on("GET", f"{TASK}/status", DROP, stopped("OK"))
+        assert await Tasks.wait_for_task(proxmox, UPID) == stopped("OK")
 
-    def test_timeout(self, mocked_prox, caplog):
-        caplog.set_level(logging.DEBUG, logger="proxmoxer.core")
 
-        status = Tasks.blocking_status(
-            mocked_prox,
-            "UPID:node1:000FF1FD:10F9374C:630D702C:vzdump:110:root@pam:keep-running",
-            timeout=0.025,
-            polling_interval=0.01,
-        )
+class TestWaitForMultipleTasks:
+    OTHER = UPID.replace("110", "111")
 
-        assert status is None
-        assert caplog.record_tuples == [
-            (
-                "proxmoxer.core",
-                20,
-                "GET https://1.2.3.4:1234/api2/json/nodes/node1/tasks/UPID:node1:000FF1FD:10F9374C:630D702C:vzdump:110:root@pam:keep-running/status",
-            ),
-            (
-                "proxmoxer.core",
-                10,
-                'Status code: 200, output: b\'{"data": {"id": "110", "pid": 1044989, "node": "node1", "pstart": 284768076, "status": "running", "upid": "UPID:node1:000FF1FD:10F9374C:630D702C:vzdump:110:root@pam:keep-running", "starttime": 1661825068, "user": "root@pam", "type": "vzdump"}}\'',
-            ),
-            (
-                "proxmoxer.core",
-                20,
-                "GET https://1.2.3.4:1234/api2/json/nodes/node1/tasks/UPID:node1:000FF1FD:10F9374C:630D702C:vzdump:110:root@pam:keep-running/status",
-            ),
-            (
-                "proxmoxer.core",
-                10,
-                'Status code: 200, output: b\'{"data": {"id": "110", "pid": 1044989, "node": "node1", "pstart": 284768076, "status": "running", "upid": "UPID:node1:000FF1FD:10F9374C:630D702C:vzdump:110:root@pam:keep-running", "starttime": 1661825068, "user": "root@pam", "type": "vzdump"}}\'',
-            ),
-            (
-                "proxmoxer.core",
-                20,
-                "GET https://1.2.3.4:1234/api2/json/nodes/node1/tasks/UPID:node1:000FF1FD:10F9374C:630D702C:vzdump:110:root@pam:keep-running/status",
-            ),
-            (
-                "proxmoxer.core",
-                10,
-                'Status code: 200, output: b\'{"data": {"id": "110", "pid": 1044989, "node": "node1", "pstart": 284768076, "status": "running", "upid": "UPID:node1:000FF1FD:10F9374C:630D702C:vzdump:110:root@pam:keep-running", "starttime": 1661825068, "user": "root@pam", "type": "vzdump"}}\'',
-            ),
-        ]
+    async def test_results(self, server, proxmox):
+        server.on("GET", f"{TASK}/status", stopped("OK"))
+        server.on("GET", f"/nodes/node1/tasks/{self.OTHER}/status", stopped("failed"))
+
+        results = await Tasks.wait_for_multiple_tasks(proxmox, [UPID, self.OTHER])
+
+        assert results[UPID] == stopped("OK")
+        assert isinstance(results[self.OTHER], TaskError)
+
+    async def test_fail_fast_stops_waiting(self, server, proxmox):
+        server.on("GET", f"{TASK}/status", RUNNING)
+        server.on("GET", f"/nodes/node1/tasks/{self.OTHER}/status", stopped("failed"))
+
+        with pytest.raises(TaskError):
+            await Tasks.wait_for_multiple_tasks(
+                proxmox, [UPID, self.OTHER], polling_interval=0.05, fail_fast=True
+            )
+
+        await asyncio.sleep(0.1)
+        count = len(server.requests)
+        await asyncio.sleep(0.2)
+        assert len(server.requests) == count
 
 
 class TestDecodeUpid:
-    def test_basic(self):
-        upid = "UPID:node:000CFC5C:03E8D0C3:6194806C:aptupdate::root@pam:"
-        decoded = Tasks.decode_upid(upid)
+    @pytest.mark.parametrize(
+        ("upid", "expected"),
+        [
+            (
+                "UPID:node:000CFC5C:03E8D0C3:6194806C:aptupdate::root@pam:",
+                {"pid": 851036, "type": "aptupdate", "id": "", "comment": None},
+            ),
+            (
+                "UPID:node:000CFFFA:03E8EF53:619480BA:vzdump:103:root@pam!token:local",
+                {"pid": 851962, "id": "103", "user": "root@pam", "comment": "local"},
+            ),
+            # Proxmox Backup Server
+            (
+                "UPID:node:00000270:000001A5:00000003:619480BA:garbage_collection:store:root@pam:",
+                {"pstart": 0x1A5, "task_id": 3, "starttime": 0x619480BA, "id": "store"},
+            ),
+        ],
+    )
+    def test_valid(self, upid, expected):
+        result = Tasks.decode_upid(upid)
+        assert result["node"] == "node"
+        assert {k: result[k] for k in expected} == expected
 
-        assert decoded["upid"] == upid
-        assert decoded["node"] == "node"
-        assert decoded["pid"] == 851036
-        assert decoded["pstart"] == 65589443
-        assert decoded["starttime"] == 1637122156
-        assert decoded["type"] == "aptupdate"
-        assert decoded["id"] == ""
-        assert decoded["user"] == "root@pam"
-        assert decoded["comment"] == ""
-
-    def test_all_values(self):
-        upid = "UPID:node1:000CFFFA:03E8EF53:619480BA:vzdump:103:root@pam:local"
-        decoded = Tasks.decode_upid(upid)
-
-        assert decoded["upid"] == upid
-        assert decoded["node"] == "node1"
-        assert decoded["pid"] == 851962
-        assert decoded["pstart"] == 65597267
-        assert decoded["starttime"] == 1637122234
-        assert decoded["type"] == "vzdump"
-        assert decoded["id"] == "103"
-        assert decoded["user"] == "root@pam"
-        assert decoded["comment"] == "local"
-
-    def test_invalid_length(self):
-        upid = "UPID:node1:000CFFFA:03E8EF53:619480BA:vzdump:103:root@pam"
-        with pytest.raises(AssertionError) as exc_info:
+    @pytest.mark.parametrize(
+        "upid",
+        [
+            "",
+            "UPID:node1:000CFFFA:03E8EF53:619480BA:vzdump:103:root@pam",
+            "ASDF:node1:000CFFFA:03E8EF53:619480BA:vzdump:103:root@pam:",
+            "UPID:node1:not-hex:03E8EF53:619480BA:vzdump:103:root@pam:",
+        ],
+    )
+    def test_invalid(self, upid):
+        with pytest.raises(TaskError):
             Tasks.decode_upid(upid)
-
-        assert str(exc_info.value) == "UPID is not in the correct format"
-
-    def test_invalid_start(self):
-        upid = "ASDF:node1:000CFFFA:03E8EF53:619480BA:vzdump:103:root@pam:"
-        with pytest.raises(AssertionError) as exc_info:
-            Tasks.decode_upid(upid)
-
-        assert str(exc_info.value) == "UPID is not in the correct format"
 
 
 class TestDecodeLog:
-    def test_basic(self):
-        log_list = [{"n": 1, "t": "client connection: 127.0.0.1:49608"}, {"t": "TASK OK", "n": 2}]
-        log_str = Tasks.decode_log(log_list)
-
-        assert log_str == "client connection: 127.0.0.1:49608\nTASK OK"
-
-    def test_empty(self):
-        log_list = []
-        log_str = Tasks.decode_log(log_list)
-
-        assert log_str == ""
-
-    def test_unordered(self):
-        log_list = [{"n": 3, "t": "third"}, {"t": "first", "n": 1}, {"t": "second", "n": 2}]
-        log_str = Tasks.decode_log(log_list)
-
-        assert log_str == "first\nsecond\nthird"
+    @pytest.mark.parametrize(
+        ("lines", "expected"),
+        [
+            ([], ""),
+            ([(1, "a"), (2, "b")], "a\nb"),
+            ([(3, "c"), (1, "a"), (2, "b")], "a\nb\nc"),
+            ([(1, "a"), (3, "c")], "a\n\nc"),
+            # Page read with start=500
+            ([(501, "a"), (502, "b")], "a\nb"),
+        ],
+    )
+    def test_decode(self, lines, expected):
+        assert Tasks.decode_log([{"n": n, "t": t} for n, t in lines]) == expected
 
 
-@pytest.fixture
-def mocked_prox(mock_pve):
-    return ProxmoxAPI("1.2.3.4:1234", user="user", password="password")
+async def test_unknown_task(server, proxmox):
+    server.on("GET", f"{TASK}/status", error(500, "no such task"))
+    with pytest.raises(Exception, match="no such task"):
+        await Tasks.wait_for_task(proxmox, UPID)
+    assert len(server.requests) == 1

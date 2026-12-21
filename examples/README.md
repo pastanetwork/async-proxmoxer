@@ -243,8 +243,8 @@ pip install proxmoxer
 ```python
 proxmox = await ProxmoxAPI.create(
     host="pve.example.com",  # Your Proxmox host
-    user="root@pam",         # Your username
-    password="password",     # Your password
+    user="root@pam",  # Your username
+    password="password",  # Your password
     verify_ssl=False,
 )
 ```

@@ -14,11 +14,24 @@ import asyncio
 import logging
 from typing import Any
 
-from ..exceptions import TaskError, TimeoutError as ProxmoxTimeoutError
-from ..retry import retry_async
+from ..exceptions import TaskError
+from ..exceptions import TimeoutError as ProxmoxTimeoutError
 from ..types import TaskStatus, UPIDInfo
 
 logger = logging.getLogger(__name__)
+
+
+def is_success(exit_status: str | None) -> bool:
+    """
+    Tell whether the exit status of a task means that it did its work.
+
+    Args:
+        exit_status: "OK", "WARNINGS: 2" or an error message
+
+    Returns:
+        True if the task succeeded, with or without warnings
+    """
+    return exit_status == "OK" or (exit_status or "").startswith("WARNINGS")
 
 
 class Tasks:
@@ -29,7 +42,6 @@ class Tasks:
     """
 
     @staticmethod
-    @retry_async(max_attempts=5, initial_delay=1.0)
     async def wait_for_task(
         prox: Any,
         task_id: str,
@@ -49,7 +61,8 @@ class Tasks:
             polling_interval: Time between status checks
 
         Returns:
-            Final task status
+            Final task status. A task that ends with warnings is a success: check
+            result["exitstatus"] to tell it from "OK"
 
         Raises:
             ProxmoxTimeoutError: If task doesn't complete within timeout
@@ -86,21 +99,18 @@ class Tasks:
             if status.get("status") == "stopped":
                 exit_status = status.get("exitstatus", "unknown")
 
-                if exit_status == "OK":
-                    logger.info(f"Task {task_id} completed successfully")
-                    return status
-                else:
-                    # Task failed
-                    logger.error(f"Task {task_id} failed: {exit_status}")
-
+                if not is_success(exit_status):
                     raise TaskError(
                         f"Task failed with status: {exit_status}",
                         upid=task_id,
                         task_status=exit_status,
                     )
 
-            # Wait before next poll
-            await asyncio.sleep(polling_interval)
+                logger.info(f"Task {task_id} completed: {exit_status}")
+                return status
+
+            # Wait before next poll, without going past the timeout
+            await asyncio.sleep(max(0, min(polling_interval, timeout - elapsed)))
 
     @staticmethod
     async def get_task_log(
@@ -145,7 +155,8 @@ class Tasks:
         Decode UPID string into structured information.
 
         Args:
-            upid: UPID string (format: UPID:node:pid:pstart:starttime:type:id:user:comment)
+            upid: UPID string (format: UPID:node:pid:pstart:starttime:type:id:user:comment).
+                The ones of Proxmox Backup Server have a task_id after pstart
 
         Returns:
             Decoded UPID information
@@ -159,7 +170,7 @@ class Tasks:
         """
         segments = upid.split(":")
 
-        if segments[0] != "UPID" or len(segments) != 9:
+        if segments[0] != "UPID" or len(segments) not in (9, 10):
             raise TaskError(
                 "Invalid UPID format (expected: UPID:node:pid:pstart:starttime:type:id:user:comment)",
                 upid=upid,
@@ -170,12 +181,14 @@ class Tasks:
                 "node": segments[1],
                 "pid": int(segments[2], 16),  # Hex
                 "pstart": int(segments[3], 16),  # Hex
-                "starttime": int(segments[4], 16),  # Hex
-                "type": segments[5],
-                "id": segments[6],
-                "user": segments[7].split("!")[0],  # Remove token part
-                "comment": segments[8] if segments[8] else None,
+                "starttime": int(segments[-5], 16),  # Hex
+                "type": segments[-4],
+                "id": segments[-3],
+                "user": segments[-2].split("!")[0],  # Remove token part
+                "comment": segments[-1] or None,
             }
+            if len(segments) == 10:
+                upid_info["task_id"] = int(segments[4], 16)  # Hex
 
             return upid_info
 
@@ -204,19 +217,11 @@ class Tasks:
         if not log_list:
             return ""
 
-        # Find max line number
-        max_line = max(line.get("n", 0) for line in log_list)
+        # "n" is the line number in the whole log: a page read with "start" does not
+        # begin at 1
+        lines = {line["n"]: line.get("t", "") for line in log_list}
 
-        # Create array for lines
-        str_list = [""] * max_line
-
-        # Fill in lines
-        for line in log_list:
-            line_num = line.get("n", 0)
-            if line_num > 0:
-                str_list[line_num - 1] = line.get("t", "")
-
-        return "\n".join(str_list)
+        return "\n".join(lines.get(n, "") for n in range(min(lines), max(lines) + 1))
 
     @staticmethod
     async def wait_for_multiple_tasks(
@@ -226,7 +231,7 @@ class Tasks:
         timeout: float = 300.0,
         polling_interval: float = 1.0,
         fail_fast: bool = False,
-    ) -> dict[str, TaskStatus | Exception]:
+    ) -> dict[str, TaskStatus | BaseException]:
         """
         Wait for multiple tasks concurrently.
 
@@ -235,7 +240,8 @@ class Tasks:
             task_ids: List of UPIDs
             timeout: Timeout per task
             polling_interval: Polling interval
-            fail_fast: If True, cancel remaining tasks if one fails
+            fail_fast: If True, raise the first error and stop waiting for the others
+                (the tasks themselves go on in Proxmox)
 
         Returns:
             Dictionary mapping UPID to result (TaskStatus or Exception)
@@ -258,25 +264,25 @@ class Tasks:
 
         # Create tasks
         tasks = [
-            Tasks.wait_for_task(
-                prox,
-                task_id,
-                timeout=timeout,
-                polling_interval=polling_interval,
+            asyncio.ensure_future(
+                Tasks.wait_for_task(
+                    prox,
+                    task_id,
+                    timeout=timeout,
+                    polling_interval=polling_interval,
+                )
             )
             for task_id in task_ids
         ]
 
-        # Gather results
-        if fail_fast:
-            # Use asyncio.gather without return_exceptions
-            # Will raise first exception
-            results_list = await asyncio.gather(*tasks)
-            return dict(zip(task_ids, results_list))
-        else:
-            # Gather all results, including exceptions
-            results_list = await asyncio.gather(*tasks, return_exceptions=True)
-            return dict(zip(task_ids, results_list))
+        try:
+            results = await asyncio.gather(*tasks, return_exceptions=not fail_fast)
+        finally:
+            # gather() lets the other tasks run when one of them fails
+            for task in tasks:
+                task.cancel()
+
+        return dict(zip(task_ids, results, strict=True))
 
     @staticmethod
     async def get_task_status(
@@ -303,4 +309,4 @@ class Tasks:
         return await prox.nodes(node).tasks(task_id).status.get()
 
 
-__all__ = ["Tasks"]
+__all__ = ["Tasks", "is_success"]

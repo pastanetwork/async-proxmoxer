@@ -4,13 +4,15 @@ Retry logic with exponential backoff for Proxmoxer.
 Provides decorators and classes for automatic retry of failed operations
 with configurable backoff strategies.
 """
+
 from __future__ import annotations
 
 import asyncio
 import functools
 import logging
 import random
-from typing import Any, Callable, Type, TypeVar
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
 
 from .exceptions import RetryExhaustedError, TimeoutError
 from .types import RetryConfig
@@ -39,7 +41,7 @@ class RetryStrategy:
         max_delay: float = 60.0,
         exponential_base: float = 2.0,
         jitter: bool = True,
-        retryable_exceptions: tuple[Type[Exception], ...] | None = None,
+        retryable_exceptions: tuple[type[Exception], ...] | None = None,
     ) -> None:
         """
         Initialize retry strategy.
@@ -115,7 +117,7 @@ class RetryStrategy:
         return max(0, delay)
 
     @classmethod
-    def from_config(cls, config: RetryConfig) -> "RetryStrategy":
+    def from_config(cls, config: RetryConfig) -> RetryStrategy:
         """
         Create retry strategy from configuration dict.
 
@@ -141,7 +143,7 @@ def retry_async(
     max_delay: float = 60.0,
     exponential_base: float = 2.0,
     jitter: bool = True,
-    retryable_exceptions: tuple[Type[Exception], ...] | None = None,
+    retryable_exceptions: tuple[type[Exception], ...] | None = None,
     timeout: float | None = None,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """
@@ -235,6 +237,45 @@ def retry_async(
     return decorator
 
 
+async def retry_call(
+    func: Callable[[], Awaitable[T]],
+    *,
+    can_retry: Callable[[Exception], bool],
+    strategy: RetryStrategy | None = None,
+) -> T:
+    """
+    Await func(), retrying only the errors that can_retry() declares safe.
+
+    Unlike retry_async, the decision is made per error: a caller can refuse to
+    replay a write that may already have been applied by the server.
+
+    Args:
+        func: Coroutine function without arguments
+        can_retry: Tells whether replaying the call after this error is safe
+        strategy: Number of attempts and delays (defaults to DEFAULT_STRATEGY)
+
+    Returns:
+        The result of func()
+    """
+    strategy = strategy or DEFAULT_STRATEGY
+    attempt = 1
+
+    while True:
+        try:
+            return await func()
+        except Exception as e:
+            if not can_retry(e) or not strategy.should_retry(e, attempt):
+                raise
+            delay = strategy.get_delay(attempt)
+            logger.warning(
+                f"Attempt {attempt}/{strategy.max_attempts} failed, "
+                f"retrying in {delay:.2f}s: {type(e).__name__}: {e}"
+            )
+
+        await asyncio.sleep(delay)
+        attempt += 1
+
+
 class RetryContext:
     """
     Context manager for retry logic with manual control.
@@ -262,7 +303,7 @@ class RetryContext:
         max_delay: float = 60.0,
         exponential_base: float = 2.0,
         jitter: bool = True,
-        retryable_exceptions: tuple[Type[Exception], ...] | None = None,
+        retryable_exceptions: tuple[type[Exception], ...] | None = None,
     ) -> None:
         """
         Initialize retry context.
@@ -287,7 +328,7 @@ class RetryContext:
         self.last_exception: Exception | None = None
         self._success = False
 
-    async def __aenter__(self) -> "RetryContext":
+    async def __aenter__(self) -> RetryContext:
         """Enter context."""
         self.attempt = 1
         return self
@@ -361,10 +402,11 @@ CONSERVATIVE_STRATEGY = RetryStrategy(
 
 
 __all__ = [
-    "RetryStrategy",
-    "retry_async",
-    "RetryContext",
-    "DEFAULT_STRATEGY",
     "AGGRESSIVE_STRATEGY",
     "CONSERVATIVE_STRATEGY",
+    "DEFAULT_STRATEGY",
+    "RetryContext",
+    "RetryStrategy",
+    "retry_async",
+    "retry_call",
 ]

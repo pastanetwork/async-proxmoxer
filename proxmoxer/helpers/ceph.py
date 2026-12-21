@@ -4,19 +4,20 @@ Ceph storage helpers for Proxmoxer.
 Provides high-level async API for managing Ceph storage on Proxmox nodes,
 including OSDs, monitors, managers, MDS, pools, and CephFS.
 """
+
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any
 
 from ..types import ResponseData
+from ._utils import StrEnum
 
 logger = logging.getLogger(__name__)
 
 
-class CephServiceType(str, Enum):
+class CephServiceType(StrEnum):
     """Ceph service types."""
 
     OSD = "osd"
@@ -42,14 +43,14 @@ class CephOSD:
     def from_dict(cls, data: dict[str, Any]) -> CephOSD:
         """Create CephOSD from API response."""
         return cls(
-            id=data.get("id", data.get("osdid", 0)),
+            id=int(data.get("id", data.get("osdid", 0))),
             status=data.get("status", ""),
-            weight=data.get("weight", 0.0),
+            weight=data.get("weight", data.get("crush_weight", 0.0)),
             reweight=data.get("reweight", 1.0),
             host=data.get("host", ""),
             device_class=data.get("device_class"),
             in_service=bool(data.get("in", 1)),
-            up=bool(data.get("up", 1)),
+            up=bool(data["up"]) if "up" in data else data.get("status") == "up",
         )
 
 
@@ -119,7 +120,9 @@ class CephMDS:
             addr=data.get("addr"),
             rank=data.get("rank"),
             state=data.get("state"),
-            standby_replay=bool(data.get("standby_replay", 0)) if data.get("standby_replay") is not None else None,
+            standby_replay=bool(data.get("standby_replay", 0))
+            if data.get("standby_replay") is not None
+            else None,
         )
 
 
@@ -150,7 +153,7 @@ class CephPool:
     def from_dict(cls, data: dict[str, Any]) -> CephPool:
         """Create CephPool from API response."""
         return cls(
-            pool=int(data.get("pool", data.get("poolid", 0))),
+            pool=int(data.get("pool", data.get("id", 0))),
             pool_name=data.get("pool_name", data.get("name", "")),
             size=data.get("size", 3),
             min_size=data.get("min_size", 2),
@@ -286,7 +289,7 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {"network": network, "size": size, "min_size": min_size}
+        params: dict[str, Any] = {"network": network, "size": size, "min_size": min_size}
         if cluster_network:
             params["cluster-network"] = cluster_network
 
@@ -302,7 +305,7 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {}
+        params: dict[str, Any] = {}
         if service:
             params["service"] = service
 
@@ -318,7 +321,7 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {}
+        params: dict[str, Any] = {}
         if service:
             params["service"] = service
 
@@ -327,13 +330,26 @@ class CephManager:
     # OSD Management
     async def list_osds(self) -> list[CephOSD]:
         """
-        List Ceph OSDs on this node.
+        List the Ceph OSDs of the cluster, each one with its host.
 
         Returns:
             List of CephOSD objects
         """
         data: ResponseData = await self._ceph_api.osd.get()
-        return [CephOSD.from_dict(osd) for osd in data]
+
+        # The answer is the CRUSH tree: the OSDs are under the hosts, themselves under a
+        # root, with other levels between them in some clusters
+        osds = []
+        pending = [(data.get("root", {}), "")]
+        while pending:
+            item, host = pending.pop()
+            if item.get("type") == "osd":
+                osds.append(CephOSD.from_dict({"host": host, **item}))
+            elif item.get("type") == "host":
+                host = item.get("name", "")
+            pending += [(child, host) for child in item.get("children", [])]
+
+        return sorted(osds, key=lambda osd: osd.id)
 
     async def create_osd(
         self,
@@ -356,7 +372,7 @@ class CephManager:
         Returns:
             Task ID (UPID)
         """
-        params = {"dev": device}
+        params: dict[str, Any] = {"dev": device}
         if db_device:
             params["db_dev"] = db_device
         if wal_device:
@@ -379,7 +395,7 @@ class CephManager:
         Returns:
             Task ID (UPID)
         """
-        params = {}
+        params: dict[str, Any] = {}
         if cleanup:
             params["cleanup"] = 1
 
@@ -424,7 +440,7 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {}
+        params: dict[str, Any] = {}
         if mon_address:
             params["mon-address"] = mon_address
 
@@ -495,7 +511,7 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {}
+        params: dict[str, Any] = {}
         if hotstandby:
             params["hotstandby"] = 1
 
@@ -534,7 +550,7 @@ class CephManager:
         Returns:
             CephPool object
         """
-        data: ResponseData = await self._ceph_api.pool(name).get()
+        data: ResponseData = await self._ceph_api.pool(name).status.get()
         return CephPool.from_dict(data)
 
     async def create_pool(
@@ -564,7 +580,7 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {
+        params: dict[str, Any] = {
             "name": name,
             "size": size,
             "min_size": min_size,
@@ -602,7 +618,7 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {}
+        params: dict[str, Any] = {}
         if size is not None:
             params["size"] = size
         if min_size is not None:
@@ -627,7 +643,7 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {}
+        params: dict[str, Any] = {}
         if force:
             params["force"] = 1
 
@@ -661,21 +677,21 @@ class CephManager:
         Returns:
             Success message
         """
-        params = {"name": name, "pg_num": pg_num}
+        params: dict[str, Any] = {"pg_num": pg_num}
         if add_storage:
             params["add-storage"] = 1
 
         return await self._ceph_api.fs(name).post(**params)
 
     # Ceph Configuration
-    async def get_config(self) -> dict[str, Any]:
+    async def get_config(self) -> str:
         """
         Get Ceph configuration.
 
         Returns:
-            Configuration dict
+            Content of ceph.conf
         """
-        return await self._ceph_api.config.get()
+        return await self._ceph_api.cfg.raw.get()
 
     async def get_config_db(self) -> list[dict[str, Any]]:
         """
@@ -684,17 +700,18 @@ class CephManager:
         Returns:
             List of configuration entries
         """
-        return await self._ceph_api.configdb.get()
+        return await self._ceph_api.cfg.db.get()
 
     # Ceph Flags
-    async def get_flags(self) -> dict[str, Any]:
+    async def get_flags(self) -> dict[str, bool]:
         """
         Get Ceph flags.
 
         Returns:
-            Flags dict
+            Whether each flag is set
         """
-        return await self._ceph_api.flags.get()
+        data: ResponseData = await self.proxmox.cluster.ceph.flags.get()
+        return {flag["name"]: bool(flag["value"]) for flag in data}
 
     async def set_flag(self, flag: str) -> None:
         """
@@ -703,7 +720,7 @@ class CephManager:
         Args:
             flag: Flag name (e.g., "noout", "nodown", "norecover")
         """
-        await self._ceph_api.flags(flag).post()
+        await self.proxmox.cluster.ceph.flags(flag).put(value=1)
 
     async def unset_flag(self, flag: str) -> None:
         """
@@ -712,7 +729,7 @@ class CephManager:
         Args:
             flag: Flag name
         """
-        await self._ceph_api.flags(flag).delete()
+        await self.proxmox.cluster.ceph.flags(flag).put(value=0)
 
     # CRUSH
     async def get_crush(self) -> str:
@@ -725,9 +742,7 @@ class CephManager:
         return await self._ceph_api.crush.get()
 
     # Ceph Logs
-    async def get_log(
-        self, start: int = 0, limit: int = 50
-    ) -> list[dict[str, Any]]:
+    async def get_log(self, start: int = 0, limit: int = 50) -> list[dict[str, Any]]:
         """
         Get Ceph cluster log.
 

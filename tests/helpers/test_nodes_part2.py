@@ -4,11 +4,13 @@ Tests for Network, Certificates, APT, Subscription, and System operations.
 """
 
 import pytest
+
+from proxmoxer import ResourceException
 from proxmoxer.helpers.nodes import (
-    NodeManager,
-    NetworkInterface,
-    Certificate,
     APTUpdate,
+    Certificate,
+    NetworkInterface,
+    NodeManager,
     Subscription,
 )
 
@@ -20,6 +22,7 @@ def node_manager(mock_proxmox):
 
 
 # ==================== Network Tests ====================
+
 
 @pytest.mark.unit
 @pytest.mark.helpers
@@ -53,7 +56,7 @@ class TestNetwork:
             autostart=True,
             address="192.168.2.1",
             netmask="255.255.255.0",
-            bridge_ports="eno2"
+            bridge_ports="eno2",
         )
 
         node_manager._node_api.network.post.assert_called_once()
@@ -64,13 +67,16 @@ class TestNetwork:
 
     async def test_update_network_interface(self, node_manager):
         """Test updating network interface."""
+        interface = node_manager._node_api.network("vmbr0")
+        interface.get.return_value = {"type": "bridge", "method": "static"}
+
         await node_manager.update_network_interface(
-            iface="vmbr0",
-            address="192.168.1.200",
-            comments="Updated interface"
+            iface="vmbr0", address="192.168.1.200", comments="Updated interface"
         )
 
-        node_manager._node_api.network("vmbr0").put.assert_called_once()
+        interface.put.assert_called_once_with(
+            address="192.168.1.200", comments="Updated interface", type="bridge"
+        )
 
     async def test_delete_network_interface(self, node_manager):
         """Test deleting network interface."""
@@ -94,6 +100,7 @@ class TestNetwork:
 
 
 # ==================== Certificates Tests ====================
+
 
 @pytest.mark.unit
 @pytest.mark.helpers
@@ -150,20 +157,14 @@ class TestCertificates:
         cert_pem = "-----BEGIN CERTIFICATE-----\nMIIC...\n-----END CERTIFICATE-----"
         key_pem = "-----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----"
 
-        cert_data = [
-            {"filename": "custom.pem", "fingerprint": "DD:EE:FF"}
-        ]
+        cert_data = {"filename": "custom.pem", "fingerprint": "DD:EE:FF"}
         node_manager._node_api.certificates.custom.post.return_value = cert_data
 
         result = await node_manager.upload_custom_certificate(
-            certificates=cert_pem,
-            key=key_pem,
-            force=True,
-            restart=True
+            certificates=cert_pem, key=key_pem, force=True, restart=True
         )
 
-        assert len(result) == 1
-        assert isinstance(result[0], Certificate)
+        assert result == Certificate(filename="custom.pem", fingerprint="DD:EE:FF")
 
     async def test_delete_custom_certificate(self, node_manager):
         """Test deleting custom certificate."""
@@ -173,6 +174,7 @@ class TestCertificates:
 
 
 # ==================== APT Package Management Tests ====================
+
 
 @pytest.mark.unit
 @pytest.mark.helpers
@@ -221,9 +223,7 @@ class TestAPTManagement:
 
     async def test_get_package_versions(self, node_manager):
         """Test getting package versions."""
-        versions = [
-            {"Package": "proxmox-ve", "Version": "8.0.4", "OldVersion": "8.0.3"}
-        ]
+        versions = [{"Package": "proxmox-ve", "Version": "8.0.4", "OldVersion": "8.0.3"}]
         node_manager._node_api.apt.versions.get.return_value = versions
 
         result = await node_manager.get_package_versions()
@@ -248,19 +248,14 @@ class TestAPTManagement:
 
     async def test_add_apt_repository(self, node_manager):
         """Test adding APT repository."""
-        await node_manager.add_apt_repository(
-            handle="pve-no-subscription",
-            digest="abc123"
-        )
+        await node_manager.add_apt_repository(handle="pve-no-subscription", digest="abc123")
 
         node_manager._node_api.apt.repositories.put.assert_called_once()
 
     async def test_change_apt_repository(self, node_manager):
         """Test changing APT repository."""
         await node_manager.change_apt_repository(
-            index=0,
-            enabled=True,
-            digest="abc123"
+            path="/etc/apt/sources.list", index=0, enabled=True, digest="abc123"
         )
 
         node_manager._node_api.apt.repositories.post.assert_called_once()
@@ -269,6 +264,7 @@ class TestAPTManagement:
 
 
 # ==================== Subscription Tests ====================
+
 
 @pytest.mark.unit
 @pytest.mark.helpers
@@ -312,6 +308,7 @@ class TestSubscription:
 
 # ==================== System Tests ====================
 
+
 @pytest.mark.unit
 @pytest.mark.helpers
 @pytest.mark.asyncio
@@ -336,6 +333,7 @@ class TestSystem:
 
 
 # ==================== Dataclass from_dict Tests ====================
+
 
 @pytest.mark.unit
 @pytest.mark.helpers
@@ -446,6 +444,7 @@ class TestDataclasses:
 
 # ==================== Edge Cases & Error Handling ====================
 
+
 @pytest.mark.unit
 @pytest.mark.helpers
 @pytest.mark.asyncio
@@ -455,7 +454,9 @@ class TestEdgeCases:
     async def test_get_vm_auto_detect_type(self, node_manager, sample_vm_data):
         """Test auto-detecting VM type."""
         # First try fails (not QEMU)
-        node_manager._node_api.qemu(100).status.current.get.side_effect = Exception("Not found")
+        node_manager._node_api.qemu(100).status.current.get.side_effect = ResourceException(
+            "Configuration file 'nodes/pve1/qemu-server/100.conf' does not exist", 500
+        )
         # Second try succeeds (LXC)
         node_manager._node_api.lxc(100).status.current.get.return_value = sample_vm_data
 
@@ -463,16 +464,20 @@ class TestEdgeCases:
 
         assert result.type == "lxc"
 
+    async def test_get_vm_when_the_server_is_unreachable(self, node_manager):
+        """The type is only guessed from an answer of Proxmox."""
+        node_manager._node_api.qemu(100).status.current.get.side_effect = ConnectionError
+        with pytest.raises(ConnectionError):
+            await node_manager.get_vm(100)
+
     async def test_list_storage_content_with_filters(self, node_manager):
         """Test listing storage content with filters."""
-        content_data = [{"volid": "local:100/vm-100-disk-0.qcow2", "format": "qcow2", "size": 10737418240}]
+        content_data = [
+            {"volid": "local:100/vm-100-disk-0.qcow2", "format": "qcow2", "size": 10737418240}
+        ]
         node_manager._node_api.storage("local").content.get.return_value = content_data
 
-        result = await node_manager.list_storage_content(
-            "local",
-            content="images",
-            vmid=100
-        )
+        result = await node_manager.list_storage_content("local", content="images", vmid=100)
 
         assert len(result) == 1
         call_args = node_manager._node_api.storage("local").content.get.call_args[1]
@@ -482,10 +487,7 @@ class TestEdgeCases:
     async def test_create_network_interface_with_vlan(self, node_manager):
         """Test creating VLAN interface."""
         await node_manager.create_network_interface(
-            iface="vmbr0.100",
-            type="vlan",
-            vlan_raw_device="vmbr0",
-            vlan_id=100
+            iface="vmbr0.100", type="vlan", vlan_raw_device="vmbr0", vlan_id=100
         )
 
         call_args = node_manager._node_api.network.post.call_args[1]
@@ -501,7 +503,7 @@ class TestEdgeCases:
             mode="suspend",
             compress="lzo",
             remove=True,
-            notes="Full backup with all options"
+            notes="Full backup with all options",
         )
 
         assert result == "UPID:test"

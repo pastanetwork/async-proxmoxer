@@ -4,19 +4,20 @@ Software-Defined Networking (SDN) helpers for Proxmoxer.
 Provides high-level async API for managing Proxmox SDN including
 virtual networks (VNets), zones, controllers, IPAM, and DNS.
 """
+
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any
 
 from ..types import ResponseData
+from ._utils import StrEnum
 
 logger = logging.getLogger(__name__)
 
 
-class ZoneType(str, Enum):
+class ZoneType(StrEnum):
     """SDN zone types."""
 
     VLAN = "vlan"
@@ -26,7 +27,7 @@ class ZoneType(str, Enum):
     SIMPLE = "simple"
 
 
-class ControllerType(str, Enum):
+class ControllerType(StrEnum):
     """SDN controller types."""
 
     EVPN = "evpn"
@@ -34,7 +35,7 @@ class ControllerType(str, Enum):
     ISIS = "isis"
 
 
-class IPAMType(str, Enum):
+class IPAMType(StrEnum):
     """IPAM types."""
 
     PVE = "pve"
@@ -256,7 +257,7 @@ class SDNManager:
             tag: VLAN/VXLAN tag
             vlanaware: Enable VLAN awareness
         """
-        params = {"vnet": vnet, "zone": zone}
+        params: dict[str, Any] = {"vnet": vnet, "zone": zone}
         if alias:
             params["alias"] = alias
         if tag is not None:
@@ -286,7 +287,7 @@ class SDNManager:
             vlanaware: Enable VLAN awareness
             delete: List of properties to delete
         """
-        params = {}
+        params: dict[str, Any] = {}
         if alias is not None:
             params["alias"] = alias
         if tag is not None:
@@ -345,7 +346,7 @@ class SDNManager:
             dhcp_range: DHCP range (e.g., "start-address=10.0.0.10,end-address=10.0.0.100")
             dhcp_dns_server: DHCP DNS server
         """
-        params = {"subnet": subnet, "type": type}
+        params: dict[str, Any] = {"subnet": subnet, "type": type}
         if gateway:
             params["gateway"] = gateway
         if snat:
@@ -416,7 +417,7 @@ class SDNManager:
             dns: DNS ID
             **options: Additional zone-specific options
         """
-        params = {"zone": zone}
+        params: dict[str, Any] = {"zone": zone}
         if isinstance(type, ZoneType):
             params["type"] = type.value
         else:
@@ -460,7 +461,7 @@ class SDNManager:
             delete: List of properties to delete
             **options: Additional options
         """
-        params = {}
+        params: dict[str, Any] = {}
         if bridge is not None:
             params["bridge"] = bridge
         if nodes is not None:
@@ -529,7 +530,7 @@ class SDNManager:
             peers: BGP peers
             **options: Additional controller-specific options
         """
-        params = {"controller": controller}
+        params: dict[str, Any] = {"controller": controller}
         if isinstance(type, ControllerType):
             params["type"] = type.value
         else:
@@ -561,7 +562,7 @@ class SDNManager:
             delete: List of properties to delete
             **options: Additional options
         """
-        params = {}
+        params: dict[str, Any] = {}
         if asn is not None:
             params["asn"] = asn
         if peers is not None:
@@ -624,7 +625,7 @@ class SDNManager:
             token: API token
             section: Section/namespace
         """
-        params = {"ipam": ipam}
+        params: dict[str, Any] = {"ipam": ipam}
         if isinstance(type, IPAMType):
             params["type"] = type.value
         else:
@@ -657,7 +658,7 @@ class SDNManager:
             section: Section/namespace
             delete: List of properties to delete
         """
-        params = {}
+        params: dict[str, Any] = {}
         if url is not None:
             params["url"] = url
         if token is not None:
@@ -707,8 +708,9 @@ class SDNManager:
         self,
         dns: str,
         url: str,
-        key: str | None = None,
+        key: str,
         reversemaskv6: int | None = None,
+        type: str = "powerdns",
     ) -> None:
         """
         Create DNS configuration.
@@ -718,10 +720,9 @@ class SDNManager:
             url: DNS server URL
             key: API key
             reversemaskv6: Reverse DNS IPv6 prefix length
+            type: Kind of DNS server
         """
-        params = {"dns": dns, "url": url}
-        if key:
-            params["key"] = key
+        params: dict[str, Any] = {"dns": dns, "type": type, "url": url, "key": key}
         if reversemaskv6 is not None:
             params["reversemaskv6"] = reversemaskv6
 
@@ -745,7 +746,7 @@ class SDNManager:
             reversemaskv6: Reverse DNS IPv6 prefix length
             delete: List of properties to delete
         """
-        params = {}
+        params: dict[str, Any] = {}
         if url is not None:
             params["url"] = url
         if key is not None:

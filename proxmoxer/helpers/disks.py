@@ -4,23 +4,26 @@ Disk management helpers for Proxmoxer.
 Provides high-level async API for managing disks on Proxmox nodes,
 including LVM, LVM-thin, ZFS, and directory storage initialization.
 """
+
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any
 
 from ..types import ResponseData
+from ._utils import StrEnum
 
 logger = logging.getLogger(__name__)
 
 
-class DiskType(str, Enum):
+class DiskType(StrEnum):
     """Disk types."""
 
     HDD = "hdd"
     SSD = "ssd"
+    NVME = "nvme"
+    USB = "usb"
     UNKNOWN = "unknown"
 
 
@@ -196,24 +199,21 @@ class DiskManager:
         Args:
             include_partitions: Include partitions
             skipsmart: Skip SMART detection
-            disk_type: Filter by disk type (hdd, ssd)
+            disk_type: Filter by disk type (hdd, ssd, nvme, usb, unknown)
 
         Returns:
             List of Disk objects
         """
-        params = {}
+        params: dict[str, Any] = {}
         if include_partitions:
             params["include-partitions"] = 1
         if skipsmart:
             params["skipsmart"] = 1
-        if disk_type:
-            if isinstance(disk_type, DiskType):
-                params["type"] = disk_type.value
-            else:
-                params["type"] = disk_type
 
         data: ResponseData = await self._disks_api.list.get(**params)
-        return [Disk.from_dict(d) for d in data]
+        disks = [Disk.from_dict(d) for d in data]
+        # The API can only filter by use, not by kind of disk
+        return [d for d in disks if disk_type is None or d.type == disk_type]
 
     async def get_smart_info(self, disk: str, healthonly: bool = False) -> SMARTInfo:
         """
@@ -226,7 +226,7 @@ class DiskManager:
         Returns:
             SMARTInfo object
         """
-        params = {"disk": disk}
+        params: dict[str, Any] = {"disk": disk}
         if healthonly:
             params["healthonly"] = 1
 
@@ -254,7 +254,8 @@ class DiskManager:
             List of LVMInfo objects
         """
         data: ResponseData = await self._disks_api.lvm.get()
-        return [LVMInfo.from_dict(vg) for vg in data]
+        # The answer is a tree, with the volume groups at its first level
+        return [LVMInfo.from_dict(vg) for vg in data.get("children", [])]
 
     async def create_lvm(
         self,
@@ -273,7 +274,7 @@ class DiskManager:
         Returns:
             Success message
         """
-        params = {"name": name, "device": device}
+        params: dict[str, Any] = {"name": name, "device": device}
         if add_storage:
             params["add_storage"] = 1
 
@@ -287,7 +288,7 @@ class DiskManager:
             name: Volume group name
             cleanup_disks: Cleanup disks
         """
-        params = {"name": name}
+        params: dict[str, Any] = {}
         if cleanup_disks:
             params["cleanup-disks"] = 1
 
@@ -320,7 +321,7 @@ class DiskManager:
         Returns:
             Success message
         """
-        params = {"name": name, "device": device}
+        params: dict[str, Any] = {"name": name, "device": device}
         if add_storage:
             params["add_storage"] = 1
 
@@ -337,7 +338,7 @@ class DiskManager:
             volume_group: Volume group name
             cleanup_disks: Cleanup disks
         """
-        params = {"volume-group": volume_group}
+        params: dict[str, Any] = {"volume-group": volume_group}
         if cleanup_disks:
             params["cleanup-disks"] = 1
 
@@ -390,7 +391,7 @@ class DiskManager:
         Returns:
             Success message
         """
-        params = {
+        params: dict[str, Any] = {
             "name": name,
             "devices": devices,
             "raidlevel": raidlevel,
@@ -411,7 +412,7 @@ class DiskManager:
             name: Pool name
             cleanup_disks: Cleanup disks
         """
-        params = {}
+        params: dict[str, Any] = {}
         if cleanup_disks:
             params["cleanup-disks"] = 1
 
@@ -447,7 +448,7 @@ class DiskManager:
         Returns:
             Success message
         """
-        params = {"name": name, "device": device, "filesystem": filesystem}
+        params: dict[str, Any] = {"name": name, "device": device, "filesystem": filesystem}
         if add_storage:
             params["add_storage"] = 1
 
@@ -461,7 +462,7 @@ class DiskManager:
             name: Directory name
             cleanup_disks: Cleanup disks
         """
-        params = {}
+        params: dict[str, Any] = {}
         if cleanup_disks:
             params["cleanup-disks"] = 1
 

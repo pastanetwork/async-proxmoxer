@@ -1,3 +1,37 @@
+## 3.2.0 (2026-12-21)
+
+**Changes that can require an action**
+
+* SSH: the key of the host is now checked. Add it to `known_hosts`, or pass `verify_host_key=False`
+* `create_webhook_endpoint()` encodes the body, the headers and the secrets, as Proxmox requires. Do not encode the body yourself anymore
+* `create_smtp_endpoint()` requires `from_address` and leaves the port to Proxmox by default
+* `change_apt_repository()` requires `path`, `create_dns()` requires `key`, and `create_vm()` requires `ostemplate` for a container
+* `update_pool()`: `delete` is a boolean, as in the API
+* `CephManager`: `get_config()` returns the content of ceph.conf, and `get_flags()` whether each flag is set
+* `upload_custom_certificate()` returns a certificate instead of a list
+
+**Fixes**
+
+* All: a POST, PUT or DELETE is only sent again when the connection could not be opened. It could be applied up to three times after a timeout
+* All: a path segment can no longer leave its resource (`..`), and `?` and `#` are encoded
+* All: only the names of the parameters are logged, not their values
+* All: an answer that contains half of a surrogate pair is refused again, as with orjson: it could not be sent back
+* https: fixed the login with a password and `verify_ssl=True` and the two factor login
+* ssh, local: the arguments are quoted, a value could run other commands on the host
+* ssh, local: rewritten to use the paths and the answers of `pvesh`, and to give the connections back to the pool after an error
+* Helpers: every request and every answer is now checked against the API of Proxmox VE 9.3. 48 methods sent requests that Proxmox refuses, and 28 could not read its answers
+* Tasks: a failed task is reported at once, a task that ends with warnings is a success, and long logs are read entirely
+* Files: uploads are streamed under the name of the file
+
+**Additions**
+
+* `PVE`: a `ProxmoxAPI` that editors can complete and that mypy and pyright can check, generated from the documentation of Proxmox VE 9.3.1
+* `ClusterFirewallManager`, `NodeFirewallManager` and `SecurityGroupManager`, and `digest` for the changes of the firewall
+* https: `proxies`, `cert`, a CA file, a CA directory or an `SSLContext` in `verify_ssl`, `otptype`
+* ssh: `passphrase`, `config_file`, `known_hosts`, `sudo` and `forward_ssh_agent`
+* Support for Proxmox Datacenter Manager (`service="PDM"`)
+* Python 3.13 and 3.14 are tested
+
 ## 3.1.1 (2026-12-21)
 
 * Security (all): Replaced orjson with the standard library `json` module and removed it from the dependencies

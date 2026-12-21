@@ -3,6 +3,7 @@ Pool management helpers for Proxmoxer.
 
 Provides high-level async API for managing Proxmox resource pools.
 """
+
 from __future__ import annotations
 
 import logging
@@ -20,7 +21,7 @@ class PoolMember:
 
     id: str
     type: str
-    node: str
+    node: str | None = None
     storage: str | None = None
     vmid: int | None = None
 
@@ -30,7 +31,7 @@ class PoolMember:
         return cls(
             id=data["id"],
             type=data["type"],
-            node=data["node"],
+            node=data.get("node"),
             storage=data.get("storage"),
             vmid=data.get("vmid"),
         )
@@ -114,7 +115,7 @@ class PoolManager:
             poolid: Pool ID
             comment: Pool description
         """
-        params = {"poolid": poolid}
+        params: dict[str, Any] = {"poolid": poolid}
         if comment:
             params["comment"] = comment
 
@@ -128,7 +129,7 @@ class PoolManager:
         vms: str | None = None,
         delete_storage: str | None = None,
         delete_vms: str | None = None,
-        delete: str | None = None,
+        delete: bool = False,
     ) -> None:
         """
         Update pool configuration.
@@ -140,23 +141,28 @@ class PoolManager:
             vms: Comma-separated list of VM IDs to add
             delete_storage: Comma-separated list of storage IDs to remove
             delete_vms: Comma-separated list of VM IDs to remove
-            delete: Delete comment or other properties
+            delete: Remove the ones of storage and vms instead of adding them
         """
-        params = {}
+        params: dict[str, Any] = {}
         if comment is not None:
             params["comment"] = comment
         if storage is not None:
             params["storage"] = storage
         if vms is not None:
             params["vms"] = vms
-        if delete_storage is not None:
-            params["delete-storage"] = delete_storage
-        if delete_vms is not None:
-            params["delete-vms"] = delete_vms
-        if delete is not None:
-            params["delete"] = delete
+        if params:
+            if delete:
+                params["delete"] = 1
+            await self.proxmox.pools(poolid).put(**params)
 
-        await self.proxmox.pools(poolid).put(**params)
+        # A request can either add members or remove some
+        removed: dict[str, Any] = {}
+        if delete_storage is not None:
+            removed["storage"] = delete_storage
+        if delete_vms is not None:
+            removed["vms"] = delete_vms
+        if removed:
+            await self.proxmox.pools(poolid).put(**removed, delete=1)
 
     async def delete_pool(self, poolid: str) -> None:
         """
@@ -185,7 +191,7 @@ class PoolManager:
             poolid: Pool ID
             vmid: VM/Container ID
         """
-        await self.proxmox.pools(poolid).put(**{"delete-vms": str(vmid)})
+        await self.proxmox.pools(poolid).put(vms=str(vmid), delete=1)
 
     async def add_storage_to_pool(self, poolid: str, storage: str) -> None:
         """
@@ -205,9 +211,9 @@ class PoolManager:
             poolid: Pool ID
             storage: Storage ID
         """
-        await self.proxmox.pools(poolid).put(**{"delete-storage": storage})
+        await self.proxmox.pools(poolid).put(storage=storage, delete=1)
 
-    async def get_pool_members(self, poolid: str) -> dict[str, list[Any]]:
+    async def get_pool_members(self, poolid: str) -> dict[str, list[PoolMember]]:
         """
         Get pool members organized by type.
 
@@ -218,14 +224,13 @@ class PoolManager:
             Dict with 'vms', 'storage', etc. as keys
         """
         pool = await self.get_pool(poolid)
-        members: dict[str, list[Any]] = {"vms": [], "storage": []}
+        members: dict[str, list[PoolMember]] = {"vms": [], "storage": []}
 
         if pool.members:
             for member in pool.members:
-                member_type = member.get("type", "")
-                if member_type in ("qemu", "lxc"):
+                if member.type in ("qemu", "lxc"):
                     members["vms"].append(member)
-                elif member_type == "storage":
+                elif member.type == "storage":
                     members["storage"].append(member)
 
         return members

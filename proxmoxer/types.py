@@ -4,13 +4,13 @@ Type definitions and protocols for Proxmoxer.
 Provides type hints, protocols, and typed dictionaries for
 improved type safety and IDE support.
 """
+
 from __future__ import annotations
 
 from typing import Any, Literal, Protocol, TypedDict, runtime_checkable
 
-
 # Service types
-ServiceType = Literal["PVE", "PMG", "PBS"]
+ServiceType = Literal["PVE", "PMG", "PBS", "PDM"]
 BackendType = Literal["https", "ssh", "local"]
 AuthMethod = Literal["password", "token"]
 HttpMethod = Literal["GET", "POST", "PUT", "DELETE"]
@@ -211,7 +211,13 @@ class TaskStatus(TypedDict):
     starttime: int
 
 
-class UPIDInfo(TypedDict):
+class _PBSTaskInfo(TypedDict, total=False):
+    """Fields that only the UPIDs of Proxmox Backup Server have."""
+
+    task_id: int
+
+
+class UPIDInfo(_PBSTaskInfo):
     """Decoded UPID information."""
 
     node: str
@@ -257,7 +263,9 @@ class UploadProgress(TypedDict):
 PathSegment = str | int
 PathSegments = tuple[PathSegment, ...]
 RequestParams = dict[str, Any]
-ResponseData = dict[str, Any] | list[Any] | str | int | float | bool | None
+# Decoded JSON. Its shape depends on the endpoint, so a union of all of them would have to be
+# narrowed after every request.
+ResponseData = Any
 
 
 __all__ = [

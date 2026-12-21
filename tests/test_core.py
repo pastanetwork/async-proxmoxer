@@ -1,416 +1,259 @@
-__author__ = "John Hollowell"
-__copyright__ = "(c) John Hollowell 2022"
-__license__ = "MIT"
-
 import logging
-from unittest import mock
+from enum import Enum
 
 import pytest
 
-from proxmoxer import core
-from proxmoxer.backends import https
-from proxmoxer.backends.command_base import JsonSimpleSerializer, Response
-
-from .api_mock import (  # pylint: disable=unused-import # noqa: F401
-    PVERegistry,
-    mock_pve,
+from proxmoxer import (
+    ConfigurationError,
+    ProxmoxAPI,
+    ProxmoxResource,
+    ResourceException,
+    ValidationError,
+    core,
 )
-from .test_paramiko import mock_ssh_client  # pylint: disable=unused-import # noqa: F401
+from proxmoxer.backends import https
 
-# pylint: disable=no-self-use,protected-access
+from .fake_proxmox import error
 
-MODULE_LOGGER_NAME = "proxmoxer.core"
-
-
-class TestResourceException:
-    def test_init_none(self):
-        e = core.ResourceException(None, None, None)
-
-        assert e.status_code is None
-        assert e.status_message is None
-        assert e.content is None
-        assert e.errors is None
-        assert str(e) == "None None: None"
-        assert repr(e) == "ResourceException('None None: None')"
-
-    def test_init_basic(self):
-        e = core.ResourceException(500, "Internal Error", "Unable to do the thing")
-
-        assert e.status_code == 500
-        assert e.status_message == "Internal Error"
-        assert e.content == "Unable to do the thing"
-        assert e.errors is None
-        assert str(e) == "500 Internal Error: Unable to do the thing"
-        assert repr(e) == "ResourceException('500 Internal Error: Unable to do the thing')"
-
-    def test_init_error(self):
-        e = core.ResourceException(
-            500, "Internal Error", "Unable to do the thing", "functionality not found"
-        )
-
-        assert e.status_code == 500
-        assert e.status_message == "Internal Error"
-        assert e.content == "Unable to do the thing"
-        assert e.errors == "functionality not found"
-        assert str(e) == "500 Internal Error: Unable to do the thing - functionality not found"
-        assert (
-            repr(e)
-            == "ResourceException('500 Internal Error: Unable to do the thing - functionality not found')"
-        )
-
-    def test_init_exit_code(self):
-        e = core.ResourceException(500, "Internal Error", "Unable to do the thing", exit_code=255)
-
-        assert e.status_code == 500
-        assert e.status_message == "Internal Error"
-        assert e.content == "Unable to do the thing"
-        assert e.exit_code == 255
-        assert str(e) == "500 Internal Error: Unable to do the thing"
-        assert repr(e) == "ResourceException('500 Internal Error: Unable to do the thing')"
+BASE_URL = "http://example.com/"
 
 
-class TestProxmoxResource:
-    obj = core.ProxmoxResource()
-    base_url = "http://example.com/"
+def url(resource):
+    return resource._store["base_url"]
 
-    def test_url_join_empty_base(self):
-        assert "/" == self.obj.url_join("", "")
 
-    def test_url_join_empty(self):
-        assert "https://www.example.com:80/" == self.obj.url_join("https://www.example.com:80", "")
+class TestPaths:
+    resource = ProxmoxResource(base_url=BASE_URL)
 
-    def test_url_join_basic(self):
-        assert "https://www.example.com/nodes/node1" == self.obj.url_join(
-            "https://www.example.com", "nodes", "node1"
-        )
-
-    def test_url_join_all_segments(self):
-        assert "https://www.example.com/base/path#div1?search=query" == self.obj.url_join(
-            "https://www.example.com/base#div1?search=query", "path"
-        )
+    @pytest.mark.parametrize(
+        ("base", "args", "expected"),
+        [
+            ("", [""], "/"),
+            ("", ["nodes"], "/nodes"),
+            ("https://host:80", [""], "https://host:80/"),
+            ("https://host", ["nodes", "node1"], "https://host/nodes/node1"),
+            ("https://host/base#a?b=c", ["path"], "https://host/base/path#a?b=c"),
+        ],
+    )
+    def test_url_join(self, base, args, expected):
+        assert self.resource.url_join(base, *args) == expected
 
     def test_repr(self):
-        obj = core.ProxmoxResource(base_url="root")
+        obj = ProxmoxResource(base_url="root")
         assert repr(obj.first.second("third")) == "ProxmoxResource (root/first/second/third)"
 
-    def test_getattr_private(self):
-        with pytest.raises(AttributeError) as exc_info:
-            self.obj._thing
+    def test_private_attribute(self):
+        with pytest.raises(AttributeError, match="_thing"):
+            _ = self.resource._thing
 
-        assert str(exc_info.value) == "_thing"
-
-    def test_getattr_single(self):
-        test_obj = core.ProxmoxResource(base_url=self.base_url)
-        ret = test_obj.nodes
-
-        assert isinstance(ret, core.ProxmoxResource)
-        assert ret._store["base_url"] == self.base_url + "nodes"
-
-    def test_call_basic(self):
-        test_obj = core.ProxmoxResource(base_url=self.base_url)
-        ret = test_obj("nodes")
-
-        assert isinstance(ret, core.ProxmoxResource)
-        assert ret._store["base_url"] == self.base_url + "nodes"
-
-    def test_call_emptystr(self):
-        test_obj = core.ProxmoxResource(base_url=self.base_url)
-        ret = test_obj("")
-
-        assert isinstance(ret, core.ProxmoxResource)
-        assert ret._store["base_url"] == self.base_url
-
-    def test_call_list(self):
-        test_obj = core.ProxmoxResource(base_url=self.base_url)
-        ret = test_obj(["nodes", "node1"])
-
-        assert isinstance(ret, core.ProxmoxResource)
-        assert ret._store["base_url"] == self.base_url + "nodes/node1"
-
-    def test_call_stringable(self):
-        test_obj = core.ProxmoxResource(base_url=self.base_url)
-
-        class Thing:
+    def test_call(self):
+        class Stringable:
             def __str__(self):
                 return "string"
 
-        ret = test_obj(Thing())
+        assert url(self.resource("nodes")) == BASE_URL + "nodes"
+        assert url(self.resource("")) == BASE_URL
+        assert url(self.resource(None)) == BASE_URL
+        assert url(self.resource(["nodes", "node1"])) == BASE_URL + "nodes/node1"
+        assert url(self.resource(0)) == BASE_URL + "0"
+        assert url(self.resource("100/status")) == BASE_URL + "100/status"
+        assert url(self.resource(b"100/status")) == BASE_URL + "100/status"
+        assert url(self.resource(Stringable())) == BASE_URL + "string"
 
-        assert isinstance(ret, core.ProxmoxResource)
-        assert ret._store["base_url"] == self.base_url + "string"
+    @pytest.mark.parametrize(
+        "segment",
+        [
+            "..",
+            ".",
+            "../101",
+            "a/../b",
+            "%2e%2e",
+            "%2E./x",
+            "..%2F101",
+            "x%2f..%2fy",
+            b"..",
+            ["a", ".."],
+        ],
+    )
+    def test_dot_segments_are_refused(self, segment):
+        with pytest.raises(ValidationError):
+            self.resource.nodes("pve").qemu(100).snapshot(segment)
+        with pytest.raises(ValidationError):
+            self.resource.url_join(BASE_URL, *(segment if isinstance(segment, list) else [segment]))
 
-    def test_request_basic_get(self, mock_resource, caplog):
-        caplog.set_level(logging.DEBUG, logger=MODULE_LOGGER_NAME)
+    def test_names_with_dots_are_accepted(self):
+        assert (
+            url(
+                self.resource(
+                    "pve.example.com",
+                )
+            )
+            == BASE_URL + "pve.example.com"
+        )
+        assert url(self.resource("...")) == BASE_URL + "..."
 
-        ret = mock_resource._request("GET", params={"key": "value"})
+    async def test_special_characters_stay_in_the_path(self, server, proxmox):
+        await proxmox.nodes("n").snapshot("a?x=1#b").config.get()
+        await proxmox.storage("local").content("local:iso/my file+1.iso").get()
+        await proxmox.storage("local").content("local%3Aiso%2Fa.iso").get()
 
-        assert caplog.record_tuples == [
-            (MODULE_LOGGER_NAME, logging.INFO, "GET " + self.base_url),
-            (
-                MODULE_LOGGER_NAME,
-                logging.DEBUG,
-                'Status code: 200, output: b\'{"data": {"key": "value"}}\'',
-            ),
-        ]
-
-        assert ret == {"data": {"key": "value"}}
-
-    def test_request_basic_post(self, mock_resource, caplog):
-        caplog.set_level(logging.DEBUG, logger=MODULE_LOGGER_NAME)
-
-        ret = mock_resource._request("POST", data={"key": "value"})
-
-        assert caplog.record_tuples == [
-            (
-                MODULE_LOGGER_NAME,
-                logging.INFO,
-                "POST " + self.base_url + " " + str({"key": "value"}),
-            ),
-            (
-                MODULE_LOGGER_NAME,
-                logging.DEBUG,
-                'Status code: 200, output: b\'{"data": {"key": "value"}}\'',
-            ),
-        ]
-        assert ret == {"data": {"key": "value"}}
-
-    def test_request_fail(self, mock_resource, caplog):
-        caplog.set_level(logging.DEBUG, logger=MODULE_LOGGER_NAME)
-
-        with pytest.raises(core.ResourceException) as exc_info:
-            mock_resource("fail")._request("GET")
-
-        assert caplog.record_tuples == [
-            (
-                MODULE_LOGGER_NAME,
-                logging.INFO,
-                "GET " + self.base_url + "fail",
-            ),
-            (
-                MODULE_LOGGER_NAME,
-                logging.DEBUG,
-                "Status code: 500, output: b'this is the error'",
-            ),
-        ]
-        assert exc_info.value.status_code == 500
-        assert exc_info.value.exit_code == 501
-        assert exc_info.value.status_message == "Internal Server Error"
-        assert exc_info.value.content == str(b"this is the error")
-        assert exc_info.value.errors is None
-
-    def test_request_fail_with_reason(self, mock_resource, caplog):
-        caplog.set_level(logging.DEBUG, logger=MODULE_LOGGER_NAME)
-
-        with pytest.raises(core.ResourceException) as exc_info:
-            mock_resource(["fail", "reason"])._request("GET")
-
-        assert caplog.record_tuples == [
-            (
-                MODULE_LOGGER_NAME,
-                logging.INFO,
-                "GET " + self.base_url + "fail/reason",
-            ),
-            (
-                MODULE_LOGGER_NAME,
-                logging.DEBUG,
-                "Status code: 500, output: b'this is the error'",
-            ),
-        ]
-        assert exc_info.value.status_code == 500
-        assert exc_info.value.exit_code == 501
-        assert exc_info.value.status_message == "Internal Server Error"
-        assert exc_info.value.content == "this is the reason"
-        assert exc_info.value.errors == {"errors": b"this is the error"}
-
-    def test_request_params_cleanup(self, mock_resource):
-        mock_resource._request("GET", params={"key": "value", "remove_me": None})
-
-        assert mock_resource._store["session"].params == {"key": "value"}
-
-    def test_request_data_cleanup(self, mock_resource):
-        mock_resource._request("POST", data={"key": "value", "remove_me": None})
-
-        assert mock_resource._store["session"].data == {"key": "value"}
+        paths = [r.path for r in server.received()]
+        assert paths[0] == "/nodes/n/snapshot/a%3Fx=1%23b/config"
+        assert paths[1] == "/storage/local/content/local:iso/my%20file+1.iso"
+        assert paths[2] in (
+            "/storage/local/content/local%3Aiso%2Fa.iso",
+            "/storage/local/content/local:iso%2Fa.iso",
+        )
 
 
-class TestProxmoxResourceMethods:
-    _resource = core.ProxmoxResource(base_url="https://example.com")
+class TestRequests:
+    @pytest.mark.parametrize(
+        ("name", "method"),
+        [
+            ("get", "GET"),
+            ("post", "POST"),
+            ("put", "PUT"),
+            ("delete", "DELETE"),
+            ("create", "POST"),
+            ("set", "PUT"),
+        ],
+    )
+    async def test_methods(self, server, proxmox, name, method):
+        server.on(method, "/nodes/pve", {"key": "value"})
 
-    def test_get(self, mock_private_request):
-        ret = self._resource.get("nodes", key="value")
-        ret_self = ret["self"]
+        assert await getattr(proxmox.nodes, name)("pve", param="x") == {"key": "value"}
 
-        assert ret["method"] == "GET"
-        assert ret["params"] == {"key": "value"}
-        assert ret_self._store["base_url"] == "https://example.com/nodes"
+        (request,) = server.received()
+        assert (request.method, request.path) == (method, "/nodes/pve")
+        sent = request.query if method in ("GET", "DELETE") else request.form
+        assert sent == {"param": ["x"]}
 
-    def test_post(self, mock_private_request):
-        ret = self._resource.post("nodes", key="value")
-        ret_self = ret["self"]
+    async def test_values_are_converted(self, server, proxmox):
+        class Color(str, Enum):
+            RED = "red"
 
-        assert ret["method"] == "POST"
-        assert ret["data"] == {"key": "value"}
-        assert ret_self._store["base_url"] == "https://example.com/nodes"
+        values = {
+            "yes": True,
+            "no": False,
+            "nothing": None,
+            "color": Color.RED,
+            "raw": "é".encode(),
+            "items": ["a", True, Color.RED],
+            "number": 3,
+        }
+        expected = {
+            "yes": ["1"],
+            "no": ["0"],
+            "color": ["red"],
+            "raw": ["é"],
+            "items": ["a", "1", "red"],
+            "number": ["3"],
+        }
 
-    def test_put(self, mock_private_request):
-        ret = self._resource.put("nodes", key="value")
-        ret_self = ret["self"]
+        await proxmox.version.get(**values)
+        await proxmox.version.post(**values)
 
-        assert ret["method"] == "PUT"
-        assert ret["data"] == {"key": "value"}
-        assert ret_self._store["base_url"] == "https://example.com/nodes"
+        read, write = server.received()
+        assert read.query == expected
+        assert write.form == expected
 
-    def test_delete(self, mock_private_request):
-        ret = self._resource.delete("nodes", key="value")
-        ret_self = ret["self"]
+    async def test_error(self, server, proxmox):
+        server.on(
+            "POST",
+            "/nodes",
+            error(400, "Parameter verification failed.", errors={"vmid": "invalid format"}),
+        )
 
-        assert ret["method"] == "DELETE"
-        assert ret["params"] == {"key": "value"}
-        assert ret_self._store["base_url"] == "https://example.com/nodes"
+        with pytest.raises(ResourceException) as exc_info:
+            await proxmox.nodes.post(vmid="x")
 
-    def test_create(self, mock_private_request):
-        ret = self._resource.create("nodes", key="value")
-        ret_self = ret["self"]
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.content == "Parameter verification failed."
+        assert exc_info.value.errors == {"vmid": "invalid format"}
+        assert exc_info.value.exit_code is None
+        assert exc_info.value.message == "Bad Request: Parameter verification failed."
 
-        assert ret["method"] == "POST"
-        assert ret["data"] == {"key": "value"}
-        assert ret_self._store["base_url"] == "https://example.com/nodes"
+    async def test_error_message_is_kept(self, server, proxmox):
+        server.on(
+            "PUT", "/nodes", error(500, "failed", message="detected modified configuration\n")
+        )
 
-    def test_set(self, mock_private_request):
-        ret = self._resource.set("nodes", key="value")
-        ret_self = ret["self"]
+        with pytest.raises(ResourceException, match="detected modified configuration"):
+            await proxmox.nodes.put()
 
-        assert ret["method"] == "PUT"
-        assert ret["data"] == {"key": "value"}
-        assert ret_self._store["base_url"] == "https://example.com/nodes"
+    async def test_unknown_status(self, server, proxmox):
+        server.on("GET", "/nodes", error(595, "No route to host"))
+
+        with pytest.raises(ResourceException, match="Errors during connection establishment"):
+            await proxmox.nodes.get()
+
+    async def test_redirect_is_an_error_for_a_write(self, server, proxmox):
+        redirect = error(301, "Moved Permanently")
+        redirect.headers["Location"] = "/api2/json/elsewhere"
+        server.on("POST", "/nodes", redirect)
+
+        with pytest.raises(ResourceException) as exc_info:
+            await proxmox.nodes.post()
+
+        assert exc_info.value.status_code == 301
+        assert len(server.received()) == 1
+
+    async def test_secrets_are_not_logged(self, server, connect, caplog):
+        caplog.set_level(logging.DEBUG, logger="proxmoxer")
+        server.on(
+            "POST",
+            "/access/ticket",
+            {"ticket": "secret-ticket", "CSRFPreventionToken": "secret-csrf"},
+        )
+        server.on("POST", "/access/users/a@pve/token/b", {"value": "secret-value"})
+        api = await connect(user="root@pam", password="secret-password")
+
+        await api.access.users("a@pve").token("b").post(password="secret-param")
+
+        assert "POST" in caplog.text
+        assert "password" in caplog.text
+        assert "secret" not in caplog.text
 
 
 class TestProxmoxAPI:
-    def test_init_basic(self):
-        prox = core.ProxmoxAPI(
+    async def test_create(self):
+        async with await ProxmoxAPI.create(
             "host", token_name="name", token_value="value", service="pVe", backend="hTtPs"
-        )
+        ) as api:
+            assert isinstance(api, core.ProxmoxResource)
+            assert isinstance(api._backend, https.Backend)
+            assert api._backend.auth.service == "PVE"
+            assert repr(api) == "ProxmoxAPI (https backend for https://host:8006/api2/json)"
 
-        assert isinstance(prox, core.ProxmoxAPI)
-        assert isinstance(prox, core.ProxmoxResource)
-        assert isinstance(prox._backend, https.Backend)
-        assert prox._backend.auth.service == "PVE"
-
-    def test_init_invalid_service(self):
-        with pytest.raises(NotImplementedError) as exc_info:
-            core.ProxmoxAPI("host", service="NA")
-
-        assert str(exc_info.value) == "NA service is not supported"
-
-    def test_init_invalid_backend(self):
-        with pytest.raises(NotImplementedError) as exc_info:
-            core.ProxmoxAPI("host", service="pbs", backend="LocaL")
-
-        assert str(exc_info.value) == "PBS service does not support local backend"
-
-    def test_init_local_with_host(self):
-        with pytest.raises(NotImplementedError) as exc_info:
-            core.ProxmoxAPI("host", service="pve", backend="LocaL")
-
-        assert str(exc_info.value) == "local backend does not support host keyword"
-
-    def test_repr_https(self):
-        prox = core.ProxmoxAPI("host", token_name="name", token_value="value", backend="hTtPs")
-
-        assert repr(prox) == "ProxmoxAPI (https backend for https://host:8006/api2/json)"
-
-    def test_repr_local(self):
-        prox = core.ProxmoxAPI(backend="local")
-
-        assert repr(prox) == "ProxmoxAPI (local backend for localhost)"
-
-    def test_repr_openssh(self):
-        prox = core.ProxmoxAPI("host", user="user", backend="openssh")
-
-        assert repr(prox) == "ProxmoxAPI (openssh backend for host)"
-
-    def test_repr_paramiko(self, mock_ssh_client):
-        prox = core.ProxmoxAPI("host", user="user", backend="ssh_paramiko")
-
-        assert repr(prox) == "ProxmoxAPI (ssh_paramiko backend for host)"
-
-    def test_get_tokens_https(self, mock_pve):
-        prox = core.ProxmoxAPI("1.2.3.4:1234", user="user", password="password", backend="https")
-        ticket, csrf = prox.get_tokens()
-
-        assert ticket == "ticket"
-        assert csrf == "CSRFPreventionToken"
-
-    def test_get_tokens_local(self):
-        prox = core.ProxmoxAPI(service="pve", backend="local")
-        ticket, csrf = prox.get_tokens()
-
-        assert ticket is None
-        assert csrf is None
-
-    def test_init_with_cert(self):
-        prox = core.ProxmoxAPI(
-            "host",
-            token_name="name",
-            token_value="value",
-            service="pVe",
-            backend="hTtPs",
-            cert="somepem",
-        )
-
-        assert isinstance(prox, core.ProxmoxAPI)
-        assert isinstance(prox, core.ProxmoxResource)
-        assert isinstance(prox._backend, https.Backend)
-        assert prox._backend.auth.service == "PVE"
-        assert prox._backend.cert == "somepem"
-        assert prox._store["session"].cert == "somepem"
-
-    def test_init_with_cert_key(self):
-        prox = core.ProxmoxAPI(
-            "host",
-            token_name="name",
-            token_value="value",
-            service="pVe",
-            backend="hTtPs",
-            cert=("somepem", "somekey"),
-        )
-
-        assert isinstance(prox, core.ProxmoxAPI)
-        assert isinstance(prox, core.ProxmoxResource)
-        assert isinstance(prox._backend, https.Backend)
-        assert prox._backend.auth.service == "PVE"
-        assert prox._backend.cert == ("somepem", "somekey")
-        assert prox._store["session"].cert == ("somepem", "somekey")
-
-
-class MockSession:
-    def request(self, method, url, data=None, params=None):
-        # store the arguments in the session so they can be tested after the call
-        self.data = data
-        self.params = params
-        self.method = method
-        self.url = url
-
-        if "fail" in url:
-            r = Response(b"this is the error", 500, 501)
-            if "reason" in url:
-                r.reason = "this is the reason"
-            return r
-        else:
-            return Response(b'{"data": {"key": "value"}}', 200, 201)
-
-
-@pytest.fixture
-def mock_private_request():
-    def mock_request(self, method, data=None, params=None):
-        return {"self": self, "method": method, "data": data, "params": params}
-
-    with mock.patch("proxmoxer.core.ProxmoxResource._request", mock_request):
-        yield
-
-
-@pytest.fixture
-def mock_resource():
-    return core.ProxmoxResource(
-        session=MockSession(), base_url="http://example.com/", serializer=JsonSimpleSerializer()
+    @pytest.mark.parametrize(
+        ("options", "message"),
+        [
+            ({"host": "host", "service": "NA"}, "NA service is not supported"),
+            (
+                {"host": "host", "service": "pbs", "backend": "LocaL"},
+                "PBS service does not support local backend",
+            ),
+            (
+                {"host": "host", "backend": "local"},
+                "local backend does not support host keyword",
+            ),
+            ({"host": "host"}, "No valid authentication credentials were supplied"),
+        ],
     )
+    async def test_invalid_configuration(self, options, message):
+        with pytest.raises(ConfigurationError) as exc_info:
+            await ProxmoxAPI.create(**options)
+        assert exc_info.value.message == message
+
+    async def test_local(self):
+        api = await ProxmoxAPI.create(backend="local")
+        assert repr(api) == "ProxmoxAPI (local backend for localhost)"
+        assert await api.get_tokens() == (None, None)
+        await api.close()
+
+    @pytest.mark.parametrize(
+        ("service", "port"), [("PVE", 8006), ("PMG", 8006), ("PBS", 8007), ("PDM", 8443)]
+    )
+    def test_default_port(self, service, port):
+        backend = https.Backend("host", password="x", service=service)
+        assert backend.get_base_url() == f"https://host:{port}/api2/json"

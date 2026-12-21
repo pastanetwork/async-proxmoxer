@@ -4,19 +4,20 @@ Cluster management helpers for Proxmoxer.
 Provides high-level async API for managing Proxmox cluster operations,
 including HA, backup, ACME, SDN, and notifications.
 """
+
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any
 
 from ..types import ResponseData
+from ._utils import StrEnum
 
 logger = logging.getLogger(__name__)
 
 
-class HAState(str, Enum):
+class HAState(StrEnum):
     """HA resource state."""
 
     STARTED = "started"
@@ -26,7 +27,7 @@ class HAState(str, Enum):
     IGNORED = "ignored"
 
 
-class BackupMode(str, Enum):
+class BackupMode(StrEnum):
     """Backup mode."""
 
     SNAPSHOT = "snapshot"
@@ -34,7 +35,7 @@ class BackupMode(str, Enum):
     STOP = "stop"
 
 
-class BackupCompression(str, Enum):
+class BackupCompression(StrEnum):
     """Backup compression type."""
 
     NONE = "0"
@@ -329,9 +330,7 @@ class ClusterManager:
         """
         return await self.proxmox.cluster.status.get()
 
-    async def list_resources(
-        self, type: str | None = None
-    ) -> list[ClusterResource]:
+    async def list_resources(self, type: str | None = None) -> list[ClusterResource]:
         """
         Get cluster resources.
 
@@ -341,7 +340,7 @@ class ClusterManager:
         Returns:
             List of ClusterResource objects
         """
-        params = {}
+        params: dict[str, Any] = {}
         if type:
             params["type"] = type
 
@@ -358,7 +357,7 @@ class ClusterManager:
         Returns:
             Next free VMID
         """
-        params = {}
+        params: dict[str, Any] = {}
         if vmid:
             params["vmid"] = vmid
 
@@ -409,7 +408,7 @@ class ClusterManager:
             max_relocate: Maximum relocate attempts
             comment: Comment
         """
-        params = {"sid": sid}
+        params: dict[str, Any] = {"sid": sid}
         if isinstance(state, HAState):
             params["state"] = state.value
         else:
@@ -447,7 +446,7 @@ class ClusterManager:
             comment: Comment
             delete: List of settings to delete
         """
-        params = {}
+        params: dict[str, Any] = {}
         if state is not None:
             if isinstance(state, HAState):
                 params["state"] = state.value
@@ -536,7 +535,7 @@ class ClusterManager:
             restricted: Resources bound to this group may only run on specified nodes
             comment: Comment
         """
-        params = {"group": group, "nodes": nodes}
+        params: dict[str, Any] = {"group": group, "nodes": nodes}
         if nofailback:
             params["nofailback"] = 1
         if restricted:
@@ -566,7 +565,7 @@ class ClusterManager:
             comment: Comment
             delete: List of settings to delete
         """
-        params = {}
+        params: dict[str, Any] = {}
         if nodes is not None:
             params["nodes"] = nodes
         if nofailback is not None:
@@ -656,7 +655,7 @@ class ClusterManager:
             prune_backups: Prune settings
             comment: Comment
         """
-        params = {"id": id, "schedule": schedule, "storage": storage}
+        params: dict[str, Any] = {"id": id, "schedule": schedule, "storage": storage}
         if vmid:
             params["vmid"] = vmid
         if node:
@@ -720,7 +719,7 @@ class ClusterManager:
             comment: Comment
             delete: List of settings to delete
         """
-        params = {}
+        params: dict[str, Any] = {}
         if schedule is not None:
             params["schedule"] = schedule
         if storage is not None:
@@ -813,7 +812,7 @@ class ClusterManager:
             comment: Comment
             disable: Disable the job
         """
-        params = {"id": id, "target": target, "type": type}
+        params: dict[str, Any] = {"id": id, "target": target, "type": type}
         if schedule != "*/15":
             params["schedule"] = schedule
         if rate:
@@ -847,7 +846,7 @@ class ClusterManager:
             disable: Disable the job
             delete: List of settings to delete
         """
-        params = {}
+        params: dict[str, Any] = {}
         if schedule is not None:
             params["schedule"] = schedule
         if rate is not None:
@@ -872,7 +871,7 @@ class ClusterManager:
             force: Force removal without cleanup
             keep: Keep replicated data at target
         """
-        params = {}
+        params: dict[str, Any] = {}
         if force:
             params["force"] = 1
         if keep:
@@ -918,7 +917,7 @@ class ClusterManager:
         Returns:
             Account information
         """
-        params = {"name": name, "contact": email}
+        params: dict[str, Any] = {"name": name, "contact": email}
         if directory:
             params["directory"] = directory
 
@@ -953,7 +952,7 @@ class ClusterManager:
         Returns:
             TOS information
         """
-        params = {}
+        params: dict[str, Any] = {}
         if directory:
             params["directory"] = directory
 
@@ -1029,7 +1028,7 @@ class ClusterManager:
             tag_style: Tag style settings
             delete: List of settings to delete
         """
-        params = {}
+        params: dict[str, Any] = {}
         if bandwidth_limit is not None:
             params["bwlimit"] = bandwidth_limit
         if console is not None:
@@ -1057,7 +1056,7 @@ class ClusterManager:
         if migration is not None:
             params["migration"] = migration
         if next_id is not None:
-            params["next_id"] = next_id
+            params["next-id"] = next_id
         if notify is not None:
             params["notify"] = notify
         if tag_style is not None:

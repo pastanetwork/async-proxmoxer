@@ -1,21 +1,20 @@
-# Proxmoxer Async 3.0
+# Proxmoxer Async
 
 **Modern async Python wrapper for Proxmox REST API**
 
 [![Python](https://img.shields.io/badge/python-3.10+-blue.svg)](https://python.org)
-[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE.txt)
 [![Async](https://img.shields.io/badge/async-100%25-brightgreen.svg)](.)
 
 ---
 
 ## Features
 
-- **100% Async** - Full asyncio support with aiohttp
-- **Retry Logic** - Automatic exponential backoff
-- **Connection Pooling** - Reusable connections
-- **Type Safe** - Complete type hints (mypy strict)
-- **Firewall Helper** - Complete API integration
-- **Tools Included** - Files & Tasks utilities
+- **Async** - HTTPS (aiohttp), SSH (asyncssh) and local backends
+- **Typed** - `PVE` completes the paths and the parameters of Proxmox VE 9.3 in your editor
+- **Safe retries** - A read is sent again after a failure, a write only if it was never sent
+- **Helpers** - Firewall, VMs, storage, Ceph, SDN... all checked against the API of Proxmox
+- **Tools** - Uploads, downloads and tasks
 
 ---
 
@@ -24,7 +23,7 @@
 ### Installation
 
 ```bash
-pip install -e .
+pip install git+https://github.com/pastanetwork/async-proxmoxer
 ```
 
 ### Basic Usage
@@ -32,6 +31,7 @@ pip install -e .
 ```python
 import asyncio
 from proxmoxer import ProxmoxAPI
+
 
 async def main():
     async with await ProxmoxAPI.create(
@@ -49,8 +49,26 @@ async def main():
         for vm in vms:
             print(f"VM {vm['vmid']}: {vm['name']}")
 
+
 asyncio.run(main())
 ```
+
+### Completion and Type Checking
+
+`PVE` is a `ProxmoxAPI` whose paths, parameters and answers are known by editors, mypy and pyright.
+The names that contain a dash in the API are written with an underscore.
+
+```python
+from proxmoxer import PVE
+
+async with await PVE.create(host="10.0.0.1", user="root@pam", password="secret") as pve:
+    vm = pve.nodes("pve1").qemu(100)
+    await vm.migrate.post(target="pve2", with_local_disks=True)
+    info = await vm.agent.get_osinfo.get()
+```
+
+It only knows the API of Proxmox VE 9.3. To call something else, or another product, use
+`ProxmoxAPI`, which accepts any path and sends the names as they are written.
 
 ### Firewall Management
 
@@ -100,10 +118,26 @@ async with await ProxmoxAPI.create(...) as proxmox:
             print(f"{ipset.name}: {entry.cidr}")
 ```
 
+The nodes and the cluster have their own managers, with the same methods for the rules:
+
+```python
+from proxmoxer.helpers import ClusterFirewallManager, NodeFirewallManager
+
+cluster = ClusterFirewallManager(proxmox)
+await cluster.create_group("web", comment="Web servers")
+await cluster.group("web").allow_https()
+
+await NodeFirewallManager(proxmox, "pve").allow_ssh(source="192.168.1.0/24")
+
+# Refused by Proxmox if someone changed the rules since they were read
+rules = await cluster.get_rules()
+await cluster.delete_rule(0, digest=rules[0].digest)
+```
+
 ### Concurrent Operations
 
 ```python
-# Fetch multiple resources in parallel (FAST!)
+# Fetch multiple resources in parallel
 nodes, storages, vms = await asyncio.gather(
     proxmox.nodes.get(),
     proxmox.storage.get(),
@@ -134,7 +168,7 @@ from proxmoxer.tools import Tasks
 # Start VM
 upid = await proxmox.nodes("pve").qemu(100).status.start.post()
 
-# Wait for completion with auto-retry
+# Wait for completion
 result = await Tasks.wait_for_task(proxmox, upid, timeout=300)
 
 print(f"Task completed: {result['exitstatus']}")
@@ -145,34 +179,6 @@ print(f"Task completed: {result['exitstatus']}")
 ## Documentation
 
 - **[examples/](examples/)** - Runnable examples
-
----
-
-## Key Improvements
-
-### Performance
-
-| Metric | Gain |
-|--------|------|
-| Parallel requests | 10-25x faster |
-| Memory usage | 10x less (streaming) |
-| Connection reuse | 50% faster |
-
-### Code Quality
-
-- **100% async** - No blocking code
-- **Type hints** - Full mypy support
-- **Retry logic** - Automatic on failures
-- **Connection pooling** - Efficient resource use
-- **Error handling** - Rich exceptions with context
-
-### Developer Experience
-
-- **Context managers** - Auto-cleanup
-- **Helpers** - High-level API (FirewallManager, Files, Tasks)
-- **Convenience methods** - allow_ssh(), allow_http(), etc.
-- **Examples** - 16 runnable examples
-- **Documentation** - Complete guides
 
 ---
 
@@ -197,6 +203,10 @@ proxmox = await ProxmoxAPI.create(
     backend="ssh",
 )
 ```
+
+The key of the host must be in `~/.ssh/known_hosts`, or in the file given as `known_hosts`. Other
+options: `password`, `passphrase`, `config_file`, `sudo`, `forward_ssh_agent`, `timeout`, and
+`verify_host_key=False` for tests.
 
 ### Local (on Proxmox host)
 ```python
@@ -316,30 +326,6 @@ await fw.allow_https()
 
 ---
 
-## What's Included
-
-### Core Modules
-- `core.py` - ProxmoxAPI & ProxmoxResource
-- `exceptions.py` - 12 exception types
-- `types.py` - TypedDict & Protocols
-- `serializers.py` - JSON (standard library)
-- `retry.py` - Retry logic
-- `pool.py` - Connection pooling
-
-### Backends (all async with retry)
-- `https.py` - aiohttp + auth
-- `ssh.py` - asyncssh + pool
-- `local.py` - asyncio.subprocess
-
-### Tools
-- `files.py` - File operations
-- `tasks.py` - Task monitoring
-
-### Helpers
-- `firewall.py` - Complete firewall API
-
----
-
 ## Development
 
 ### Setup
@@ -348,18 +334,22 @@ pip install -e .[dev]
 pre-commit install
 ```
 
-### Linting & Formatting
+### Linting, Formatting & Types
 ```bash
-ruff format .           # Format code
-ruff check . --fix      # Lint with auto-fix
-mypy proxmoxer/         # Type checking
+pre-commit run --all-files
 ```
 
 ### Testing
 ```bash
-pytest                                    # Run tests
-pytest --cov=proxmoxer --cov-report=html # With coverage
+pytest
 ```
+
+The tests use local HTTPS and SSH servers, never a real Proxmox.
+
+### New Version of Proxmox VE
+
+[api_extraction](api_extraction/README.md) generates the types of `PVE` again and lists the helpers
+that no longer match.
 
 ### Run Examples
 ```bash
@@ -375,7 +365,7 @@ python firewall_example.py
 Contributions welcome! Please:
 1. Fork the repository
 2. Create feature branch: `git checkout -b feature/my-feature`
-3. Format code: `ruff format .`
+3. Check the code: `pre-commit run --all-files`
 4. Run tests: `pytest`
 5. Commit: `git commit -m "feat: description"`
 6. Push: `git push origin feature/my-feature`
@@ -385,7 +375,7 @@ Contributions welcome! Please:
 
 ## License
 
-MIT License - see [LICENSE](LICENSE) file
+MIT License - see [LICENSE](LICENSE.txt) file
 
 ---
 
@@ -399,20 +389,6 @@ MIT License - see [LICENSE](LICENSE) file
 
 ## Links
 
-- **Implementation**: COMPLETE_IMPLEMENTATION.md
-- **Examples**: examples/
+- **Changelog**: [CHANGELOG.md](CHANGELOG.md)
+- **Original library**: https://github.com/proxmoxer/proxmoxer
 - **Proxmox API**: https://pve.proxmox.com/pve-docs/api-viewer/
-
----
-
-## Support
-
-For questions and issues:
-- **GitHub Issues**: Report bugs
-- **Documentation**: Check docs/ folder
-- **Examples**: See examples/ folder
-
----
-
-**Made for the Proxmox community**
-

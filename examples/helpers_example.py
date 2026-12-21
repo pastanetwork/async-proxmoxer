@@ -5,21 +5,22 @@ This file demonstrates how to use all the high-level helpers for managing
 Proxmox VE infrastructure, including access control, cluster operations,
 VMs, storage, and more.
 """
+
 import asyncio
 
 from proxmoxer import ProxmoxAPI
 from proxmoxer.helpers import (
     AccessManager,
+    BackupCompression,
+    BackupMode,
     ClusterManager,
+    ContentType,
+    HAState,
     NodeManager,
     PoolManager,
     StorageManager,
-    VMType,
-    HAState,
-    BackupMode,
-    BackupCompression,
     StorageType,
-    ContentType,
+    VMType,
 )
 
 
@@ -209,11 +210,10 @@ async def node_examples(proxmox: ProxmoxAPI):
 
     # Get node status
     status = await node.get_status()
-    print(f"Node: {status.node}")
-    print(f"  Status: {status.status}")
+    print(f"Version: {status.pveversion}")
     print(f"  Uptime: {status.uptime}s")
-    print(f"  CPU: {status.cpu:.1%} of {status.maxcpu} cores")
-    print(f"  Memory: {status.mem}/{status.maxmem} bytes")
+    print(f"  CPU: {status.cpu:.1%} of {status.cpuinfo.cpus} CPUs")
+    print(f"  Memory: {status.memory.used}/{status.memory.total} bytes")
 
     # List all VMs
     all_vms = await node.list_vms()
@@ -299,14 +299,13 @@ async def node_examples(proxmox: ProxmoxAPI):
         print(f"Filesystems: {len(fsinfo)}")
 
         # Execute command via guest agent
-        exec_result = await node.agent_exec(100, ["ls", "-la", "/tmp"])
-        pid = exec_result.get("pid")
-        print(f"Executed command, PID: {pid}")
+        exec_result = await node.agent_exec(100, ["ls", "-la", "/etc"])
+        print(f"Executed command, PID: {exec_result.pid}")
 
         # Check execution status
         await asyncio.sleep(1)
-        status = await node.agent_exec_status(100, pid)
-        print(f"Command status: {status}")
+        command = await node.agent_exec_status(100, exec_result.pid)
+        print(f"Command status: {command}")
     except Exception as e:
         print(f"Guest agent not available: {e}")
 
@@ -336,7 +335,7 @@ async def node_examples(proxmox: ProxmoxAPI):
     print(f"\nRecent tasks: {len(tasks)}")
 
     if tasks:
-        task_upid = tasks[0].get("upid")
+        task_upid = tasks[0]["upid"]
         task_status = await node.get_task_status(task_upid)
         print(f"Task status: {task_status}")
 
@@ -428,7 +427,6 @@ async def storage_examples(proxmox: ProxmoxAPI):
         server="192.168.1.100",
         export="/mnt/backup",
         content=[ContentType.BACKUP, ContentType.ISO],
-        maxfiles=10,
         prune_backups="keep-last=7,keep-weekly=4,keep-monthly=3",
     )
     print("\nCreated NFS storage: nfs-backup")
@@ -450,7 +448,7 @@ async def storage_examples(proxmox: ProxmoxAPI):
         storage="local-backup",
         path="/mnt/local-backup",
         content=[ContentType.BACKUP],
-        maxfiles=5,
+        prune_backups="keep-last=5",
         shared=False,
     )
     print("Created directory storage: local-backup")
@@ -503,14 +501,13 @@ async def storage_examples(proxmox: ProxmoxAPI):
         password="SecurePassword",
         fingerprint="AA:BB:CC:DD:...",
         content=[ContentType.BACKUP],
-        maxfiles=10,
+        prune_backups="keep-last=10",
     )
     print("Created PBS storage: pbs-backup")
 
     # Update storage
     await storage_mgr.update_storage(
         storage="nfs-backup",
-        maxfiles=15,
         prune_backups="keep-last=10,keep-weekly=5",
     )
     print("\nUpdated NFS storage settings")
@@ -562,6 +559,7 @@ async def main():
     except Exception as e:
         print(f"\nError: {e}")
         import traceback
+
         traceback.print_exc()
 
 

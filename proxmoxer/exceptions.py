@@ -5,7 +5,7 @@ Provides a comprehensive set of exceptions for error handling
 with rich context and improved debugging experience.
 """
 
-from typing import Any, Optional
+from typing import Any
 
 
 class ProxmoxError(Exception):
@@ -15,8 +15,8 @@ class ProxmoxError(Exception):
         self,
         message: str,
         *,
-        context: Optional[dict[str, Any]] = None,
-        cause: Optional[Exception] = None,
+        context: dict[str, Any] | None = None,
+        cause: Exception | None = None,
     ) -> None:
         """
         Initialize ProxmoxError.
@@ -64,9 +64,10 @@ class ResourceException(ProxmoxError):
     def __init__(
         self,
         message: str,
-        status_code: Optional[int] = None,
-        content: Optional[str] = None,
-        errors: Optional[Any] = None,
+        status_code: int | None = None,
+        content: str | None = None,
+        errors: Any | None = None,
+        exit_code: int | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -77,12 +78,14 @@ class ResourceException(ProxmoxError):
             status_code: HTTP status code (if applicable)
             content: Response content
             errors: Structured error data from API
+            exit_code: Exit code of the command (ssh and local backends)
             **kwargs: Additional context
         """
         context = {
             "status_code": status_code,
             "content": content,
             "errors": errors,
+            "exit_code": exit_code,
             **kwargs,
         }
         # Remove None values
@@ -92,6 +95,7 @@ class ResourceException(ProxmoxError):
         self.status_code = status_code
         self.content = content
         self.errors = errors
+        self.exit_code = exit_code
 
 
 class AuthenticationError(ProxmoxError):
@@ -105,8 +109,8 @@ class AuthenticationError(ProxmoxError):
         self,
         message: str = "Authentication failed",
         *,
-        auth_method: Optional[str] = None,
-        username: Optional[str] = None,
+        auth_method: str | None = None,
+        username: str | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -141,8 +145,8 @@ class ConnectionError(ProxmoxError):
         self,
         message: str = "Connection failed",
         *,
-        host: Optional[str] = None,
-        port: Optional[int] = None,
+        host: str | None = None,
+        port: int | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -177,8 +181,8 @@ class TimeoutError(ProxmoxError):
         self,
         message: str = "Operation timed out",
         *,
-        timeout: Optional[float] = None,
-        operation: Optional[str] = None,
+        timeout: float | None = None,
+        operation: str | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -213,8 +217,8 @@ class RetryExhaustedError(ProxmoxError):
         self,
         message: str = "Maximum retry attempts exhausted",
         *,
-        attempts: Optional[int] = None,
-        last_error: Optional[Exception] = None,
+        attempts: int | None = None,
+        last_error: Exception | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -248,8 +252,8 @@ class ValidationError(ProxmoxError):
         self,
         message: str,
         *,
-        field: Optional[str] = None,
-        value: Optional[Any] = None,
+        field: str | None = None,
+        value: Any | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -284,8 +288,8 @@ class ConfigurationError(ProxmoxError):
         self,
         message: str,
         *,
-        option: Optional[str] = None,
-        value: Optional[Any] = None,
+        option: str | None = None,
+        value: Any | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -320,7 +324,7 @@ class SerializationError(ProxmoxError):
         self,
         message: str,
         *,
-        data: Optional[Any] = None,
+        data: Any | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -352,9 +356,9 @@ class SSHError(ProxmoxError):
         self,
         message: str,
         *,
-        host: Optional[str] = None,
-        exit_code: Optional[int] = None,
-        stderr: Optional[str] = None,
+        host: str | None = None,
+        exit_code: int | None = None,
+        stderr: str | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -392,8 +396,8 @@ class FileOperationError(ProxmoxError):
         self,
         message: str,
         *,
-        file_path: Optional[str] = None,
-        operation: Optional[str] = None,
+        file_path: str | None = None,
+        operation: str | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -428,8 +432,8 @@ class TaskError(ProxmoxError):
         self,
         message: str,
         *,
-        upid: Optional[str] = None,
-        task_status: Optional[str] = None,
+        upid: str | None = None,
+        task_status: str | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -455,16 +459,16 @@ class TaskError(ProxmoxError):
 
 # Export all exceptions
 __all__ = [
+    "AuthenticationError",
+    "ConfigurationError",
+    "ConnectionError",
+    "FileOperationError",
     "ProxmoxError",
     "ResourceException",
-    "AuthenticationError",
-    "ConnectionError",
-    "TimeoutError",
     "RetryExhaustedError",
-    "ValidationError",
-    "ConfigurationError",
-    "SerializationError",
     "SSHError",
-    "FileOperationError",
+    "SerializationError",
     "TaskError",
+    "TimeoutError",
+    "ValidationError",
 ]

@@ -11,20 +11,25 @@ __author__ = "John Hollowell"
 __copyright__ = "(c) John Hollowell 2023-2025"
 __license__ = "MIT"
 
+import asyncio
 import hashlib
 import logging
+import re
+from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+from urllib.parse import unquote, urljoin, urlsplit
 
 import aiofiles
 import aiohttp
 
-from ..exceptions import FileOperationError
-from ..retry import retry_async
+from ..exceptions import FileOperationError, ResourceException
 from ..types import ResponseData
+from .tasks import Tasks
 
-CHECKSUM_CHUNK_SIZE = 65536  # 64KB chunks for async reading
+CHECKSUM_CHUNK_SIZE = 1024 * 1024  # 1MB chunks for async reading
+CHECKSUM_TIMEOUT = aiohttp.ClientTimeout(total=10)
 
 logger = logging.getLogger(__name__)
 
@@ -129,9 +134,7 @@ class Files:
                     if progress_callback:
                         progress_callback(bytes_read, file_size)
 
-            logger.debug(
-                f"Calculated {algorithm} checksum for {file_path}: {hasher.hexdigest()}"
-            )
+            logger.debug(f"Calculated {algorithm} checksum for {file_path}: {hasher.hexdigest()}")
 
             return hasher.hexdigest()
 
@@ -142,11 +145,11 @@ class Files:
                 operation="checksum",
             ) from e
 
-    @retry_async(max_attempts=3, initial_delay=1.0)
     async def upload_local_file_to_storage(
         self,
         filename: str | Path,
         *,
+        content: str | None = None,
         do_checksum_check: bool = True,
         wait_for_task: bool = True,
         progress_callback: Callable[[int, int], None] | None = None,
@@ -156,12 +159,14 @@ class Files:
 
         Args:
             filename: Path to file
+            content: Content type (iso, vztmpl or import), found from the name of
+                the file by default
             do_checksum_check: Calculate and verify checksum
             wait_for_task: Wait for upload task to complete
-            progress_callback: Optional progress callback
+            progress_callback: Optional progress callback of the checksum calculation
 
         Returns:
-            Task status or UPID
+            Task status
 
         Raises:
             FileOperationError: If upload fails
@@ -175,64 +180,43 @@ class Files:
                 operation="upload",
             )
 
-        checksum = None
-        checksum_type = None
+        upload_params: dict[str, Any] = {"content": content or get_content_type(file_path.name)}
 
         try:
             if do_checksum_check:
-                # Find best available checksum algorithm
-                for checksum_info in (v.value for v in SupportedChecksums):
-                    if checksum_info.name in hashlib.algorithms_available:
-                        checksum_type = checksum_info.name
-                        break
+                checksum_type = next(
+                    (
+                        info.value.name
+                        for info in SupportedChecksums
+                        if info.value.name in hashlib.algorithms_available
+                    ),
+                    None,
+                )
 
                 if checksum_type is None:
-                    logger.warning(
-                        "No supported checksum algorithm found, skipping validation"
-                    )
+                    logger.warning("No supported checksum algorithm found, skipping validation")
                 else:
-                    # Calculate checksum
-                    checksum = await self.calculate_checksum(
+                    upload_params["checksum-algorithm"] = checksum_type
+                    upload_params["checksum"] = await self.calculate_checksum(
                         file_path,
                         checksum_type,
                         progress_callback=progress_callback,
                     )
 
-            # Determine content type
-            content_type = "iso" if file_path.suffix.lower() == ".iso" else "vztmpl"
+            logger.info(f"Uploading {file_path.name} to {self._node}/{self._storage}")
 
-            # Prepare upload parameters
-            upload_params: dict[str, Any] = {
-                "content": content_type,
-            }
-
-            if checksum and checksum_type:
-                upload_params["checksum-algorithm"] = checksum_type
-                upload_params["checksum"] = checksum
-
-            # Open file for upload
-            async with aiofiles.open(file_path, "rb") as f:
-                # Read file content
-                file_content = await f.read()
-
-                # Upload via API
-                logger.info(f"Uploading {file_path.name} to {self._node}/{self._storage}")
-
-                upid = await self._prox.nodes(self._node).storage(self._storage).upload.post(
-                    filename=file_content,
-                    **upload_params,
+            # The file is read while it is sent, it does not have to fit in memory
+            with file_path.open("rb") as file_obj:
+                upid = (
+                    await self._prox.nodes(self._node)
+                    .storage(self._storage)
+                    .upload.post(
+                        **upload_params,
+                        filename=(file_path.name, file_obj),
+                    )
                 )
 
-            logger.info(f"File uploaded successfully: {upid}")
-
-            # Wait for task completion if requested
-            if wait_for_task:
-                from .tasks import Tasks
-
-                result = await Tasks.wait_for_task(self._prox, upid)
-                return result
-            else:
-                return await self._prox.nodes(self._node).tasks(upid).status.get()
+            return await self._get_result(upid, wait_for_task)
 
         except Exception as e:
             raise FileOperationError(
@@ -241,11 +225,12 @@ class Files:
                 operation="upload",
             ) from e
 
-    @retry_async(max_attempts=3, initial_delay=1.0)
     async def download_file_to_storage(
         self,
         url: str,
         *,
+        content: str | None = None,
+        filename: str | None = None,
         checksum: str | None = None,
         checksum_type: str | None = None,
         wait_for_task: bool = True,
@@ -255,42 +240,43 @@ class Files:
 
         Args:
             url: File URL
+            content: Content type (iso, vztmpl or import), found from the name of
+                the file by default
+            filename: Name of the file in the storage, given by the server by default
             checksum: Optional checksum value
             checksum_type: Optional checksum algorithm
             wait_for_task: Wait for download task completion
 
         Returns:
-            Task status or UPID
+            Task status
 
         Raises:
             FileOperationError: If download fails
         """
+        if (checksum is None) != (checksum_type is None):
+            raise FileOperationError(
+                "Must provide both checksum and checksum_type, or neither",
+                file_path=url,
+                operation="download",
+            )
+
         try:
-            # Get file info if available
-            file_info = await self.get_file_info(url)
-            filename = file_info.get("filename") if file_info else None
+            url_name = get_url_filename(url)
+
+            if filename is None:
+                file_info = await self.get_file_info(url) or {}
+                filename = file_info.get("filename") or url_name
 
             # Auto-discover checksum if not provided
-            if checksum is None and checksum_type is None:
-                checksum, checksum_info = await self.get_checksums_from_file_url(
-                    url, filename
-                )
+            if checksum is None:
+                checksum, checksum_info = await self.get_checksums_from_file_url(url, url_name)
                 checksum_type = checksum_info.name if checksum_info else None
-            elif checksum is None or checksum_type is None:
-                raise FileOperationError(
-                    "Must provide both checksum and checksum_type, or neither",
-                    file_path=url,
-                    operation="download",
-                )
 
-            # Prepare download parameters
             download_params: dict[str, Any] = {
-                "content": "iso",  # Default to ISO
+                "content": content or get_content_type(filename),
+                "filename": filename,
                 "url": url,
             }
-
-            if filename:
-                download_params["filename"] = filename
 
             if checksum and checksum_type:
                 download_params["checksum-algorithm"] = checksum_type
@@ -298,21 +284,10 @@ class Files:
 
             logger.info(f"Downloading {url} to {self._node}/{self._storage}")
 
-            # Trigger download
-            upid = await self._prox.nodes(self._node).storage(self._storage).download_url.post(
-                **download_params
-            )
+            storage = self._prox.nodes(self._node).storage(self._storage)
+            upid = await storage("download-url").post(**download_params)
 
-            logger.info(f"Download started: {upid}")
-
-            # Wait for task if requested
-            if wait_for_task:
-                from .tasks import Tasks
-
-                result = await Tasks.wait_for_task(self._prox, upid)
-                return result
-            else:
-                return await self._prox.nodes(self._node).tasks(upid).status.get()
+            return await self._get_result(upid, wait_for_task)
 
         except Exception as e:
             raise FileOperationError(
@@ -321,38 +296,34 @@ class Files:
                 operation="download",
             ) from e
 
+    async def _get_result(self, upid: str, wait_for_task: bool) -> ResponseData:
+        """Get the status of a task, once it is over if wait_for_task is set."""
+        if wait_for_task:
+            return await Tasks.wait_for_task(self._prox, upid)
+        return await Tasks.get_task_status(self._prox, upid)
+
     async def get_file_info(self, url: str) -> dict[str, Any] | None:
         """
-        Get file information from URL (HEAD request).
+        Get file information from URL, as seen by the Proxmox node.
 
         Args:
             url: File URL
 
         Returns:
-            File info dictionary or None
+            Dictionary with filename, content_type and content_length (None when
+            unknown), or None if the node cannot get them
         """
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.head(url, allow_redirects=True) as resp:
-                    if resp.status != 200:
-                        return None
-
-                    content_disposition = resp.headers.get("Content-Disposition", "")
-                    filename = None
-
-                    # Parse filename from Content-Disposition
-                    if "filename=" in content_disposition:
-                        filename = content_disposition.split("filename=")[1].strip('"')
-
-                    return {
-                        "filename": filename,
-                        "content_type": resp.headers.get("Content-Type"),
-                        "content_length": resp.headers.get("Content-Length"),
-                    }
-
-        except Exception as e:
+            info = await self._prox.nodes(self._node)("query-url-metadata").get(url=url)
+        except ResourceException as e:
             logger.warning(f"Failed to get file info for {url}: {e}")
             return None
+
+        return {
+            "filename": info.get("filename"),
+            "content_type": info.get("mimetype"),
+            "content_length": info.get("size"),
+        }
 
     async def get_checksums_from_file_url(
         self, url: str, filename: str | None = None
@@ -360,51 +331,105 @@ class Files:
         """
         Try to discover checksums from common checksum file URLs.
 
+        For https://host/dir/file.iso, looks for https://host/dir/SHA512SUMS, then
+        https://host/dir/file.iso.sha512 and .SHA512, with each algorithm.
+
         Args:
             url: Base file URL
-            filename: Optional filename
+            filename: Name of the file in the checksum files (default: name in the URL)
 
         Returns:
             Tuple of (checksum, checksum_info) or (None, None)
         """
-        # Try common checksum file patterns
-        checksum_patterns = [
-            ("{base}SHA512SUMS", SupportedChecksums.SHA512.value),
-            ("{base}SHA256SUMS", SupportedChecksums.SHA256.value),
-            ("{base}.sha512", SupportedChecksums.SHA512.value),
-            ("{base}.sha256", SupportedChecksums.SHA256.value),
-            ("{base}.md5", SupportedChecksums.MD5.value),
-        ]
+        filename = filename or get_url_filename(url)
 
-        base_url = url.rsplit("/", 1)[0] + "/"
+        async with aiohttp.ClientSession(timeout=CHECKSUM_TIMEOUT) as session:
+            for info in (c.value for c in SupportedChecksums):
+                for checksum_url in (
+                    urljoin(url, f"{info.name.upper()}SUMS"),
+                    f"{url}.{info.name}",
+                    f"{url}.{info.name.upper()}",
+                ):
+                    try:
+                        async with session.get(checksum_url) as resp:
+                            if resp.status != 200:
+                                continue
+                            content = await resp.text(errors="replace")
+                    except (aiohttp.ClientConnectionError, asyncio.TimeoutError) as e:
+                        # The other files are on the same server
+                        logger.warning(f"Could not look for the checksum of {url}: {e!r}")
+                        return None, None
+                    except aiohttp.ClientError as e:
+                        logger.debug(f"Cannot read {checksum_url}: {e}")
+                        continue
 
-        async with aiohttp.ClientSession() as session:
-            for pattern, checksum_info in checksum_patterns:
-                checksum_url = pattern.format(base=base_url)
-
-                try:
-                    async with session.get(checksum_url) as resp:
-                        if resp.status == 200:
-                            content = await resp.text()
-
-                            # Parse checksum file
-                            for line in content.splitlines():
-                                if filename and filename in line:
-                                    checksum = line.split()[0]
-                                    logger.debug(
-                                        f"Found {checksum_info.name} checksum: {checksum}"
-                                    )
-                                    return checksum, checksum_info
-
-                except Exception:
-                    continue
+                    checksum = find_checksum(content, filename, info)
+                    if checksum:
+                        logger.debug(f"Found {info.name} checksum in {checksum_url}")
+                        return checksum, info
 
         logger.warning(f"Could not find checksum for {url}")
         return None, None
 
 
+def get_url_filename(url: str) -> str:
+    """
+    Get the name of the file that a URL points to.
+
+    Args:
+        url: File URL
+
+    Returns:
+        Last part of the path
+    """
+    return unquote(urlsplit(url).path).rsplit("/", 1)[-1]
+
+
+def get_content_type(filename: str) -> str:
+    """
+    Get the Proxmox content type that matches the name of a file.
+
+    Args:
+        filename: Name of the file
+
+    Returns:
+        "iso", "import" (disk image or virtual appliance) or "vztmpl"
+    """
+    name = filename.lower()
+    if name.endswith((".iso", ".img")):
+        return "iso"
+    if name.endswith((".ova", ".ovf", ".qcow2", ".raw", ".vmdk")):
+        return "import"
+    return "vztmpl"
+
+
+def find_checksum(content: str, filename: str, info: ChecksumInfo) -> str | None:
+    """
+    Find the checksum of a file in the content of a checksum file.
+
+    Args:
+        content: Content of the checksum file. Both "<checksum>  <filename>" and
+            "SHA256 (<filename>) = <checksum>" are supported, as well as a checksum alone
+        filename: Name of the file
+        info: Algorithm of the checksum
+
+    Returns:
+        Checksum or None
+    """
+    checksum = rf"\b[0-9a-fA-F]{{{info.hex_size}}}\b"
+    # The name must be whole: "a.iso" is not "extra.iso" nor "a.iso.zsync"
+    name = rf"(?:^|[\s*/(]){re.escape(filename)}(?:[\s)]|$)"
+
+    for line in content.splitlines():
+        found = re.search(checksum, line)
+        if found and (re.search(name, line) or line.strip() == found.group()):
+            return found.group().lower()
+
+    return None
+
+
 __all__ = [
-    "Files",
     "ChecksumInfo",
+    "Files",
     "SupportedChecksums",
 ]

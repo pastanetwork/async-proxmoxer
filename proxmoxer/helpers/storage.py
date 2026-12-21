@@ -3,19 +3,20 @@ Storage management helpers for Proxmoxer.
 
 Provides high-level async API for managing Proxmox storage configuration.
 """
+
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any
 
 from ..types import ResponseData
+from ._utils import StrEnum
 
 logger = logging.getLogger(__name__)
 
 
-class StorageType(str, Enum):
+class StorageType(StrEnum):
     """Storage backend types."""
 
     DIR = "dir"
@@ -33,7 +34,7 @@ class StorageType(str, Enum):
     BTRFS = "btrfs"
 
 
-class ContentType(str, Enum):
+class ContentType(StrEnum):
     """Storage content types."""
 
     IMAGES = "images"
@@ -82,6 +83,11 @@ class Storage:
         )
 
 
+def _maxfiles_to_prune(maxfiles: int | None) -> str:
+    """Convert maxfiles, that Proxmox VE 8 removed, to what replaces it."""
+    return f"keep-last={maxfiles}" if maxfiles else "keep-all=1"
+
+
 class StorageManager:
     """
     High-level manager for Proxmox storage configuration.
@@ -120,7 +126,7 @@ class StorageManager:
         Returns:
             List of Storage objects
         """
-        params = {}
+        params: dict[str, Any] = {}
         if type:
             if isinstance(type, StorageType):
                 params["type"] = type.value
@@ -158,7 +164,7 @@ class StorageManager:
             type: Storage type
             **config: Storage-specific configuration parameters
         """
-        params = {"storage": storage}
+        params: dict[str, Any] = {"storage": storage}
         if isinstance(type, StorageType):
             params["type"] = type.value
         else:
@@ -187,27 +193,23 @@ class StorageManager:
             export: NFS export path
             content: Content types (backup, iso, vztmpl, etc.)
             nodes: Comma-separated list of nodes
-            maxfiles: Maximum backup files
+            maxfiles: Deprecated, use prune_backups (maxfiles=3 is keep-last=3)
             prune_backups: Prune settings
             options: NFS mount options
         """
-        params = {
+        params: dict[str, Any] = {
             "storage": storage,
             "type": "nfs",
             "server": server,
             "export": export,
         }
         if content:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
-        if maxfiles:
-            params["maxfiles"] = maxfiles
-        if prune_backups:
-            params["prune-backups"] = prune_backups
+        if prune_backups or maxfiles is not None:
+            params["prune-backups"] = prune_backups or _maxfiles_to_prune(maxfiles)
         if options:
             params["options"] = options
 
@@ -238,10 +240,10 @@ class StorageManager:
             domain: Domain
             content: Content types
             nodes: Comma-separated list of nodes
-            maxfiles: Maximum backup files
+            maxfiles: Deprecated, use prune_backups (maxfiles=3 is keep-last=3)
             prune_backups: Prune settings
         """
-        params = {
+        params: dict[str, Any] = {
             "storage": storage,
             "type": "cifs",
             "server": server,
@@ -254,16 +256,12 @@ class StorageManager:
         if domain:
             params["domain"] = domain
         if content:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
-        if maxfiles:
-            params["maxfiles"] = maxfiles
-        if prune_backups:
-            params["prune-backups"] = prune_backups
+        if prune_backups or maxfiles is not None:
+            params["prune-backups"] = prune_backups or _maxfiles_to_prune(maxfiles)
 
         await self.proxmox.storage.post(**params)
 
@@ -285,22 +283,18 @@ class StorageManager:
             path: Directory path
             content: Content types
             nodes: Comma-separated list of nodes
-            maxfiles: Maximum backup files
+            maxfiles: Deprecated, use prune_backups (maxfiles=3 is keep-last=3)
             prune_backups: Prune settings
             shared: Shared storage
         """
-        params = {"storage": storage, "type": "dir", "path": path}
+        params: dict[str, Any] = {"storage": storage, "type": "dir", "path": path}
         if content:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
-        if maxfiles:
-            params["maxfiles"] = maxfiles
-        if prune_backups:
-            params["prune-backups"] = prune_backups
+        if prune_backups or maxfiles is not None:
+            params["prune-backups"] = prune_backups or _maxfiles_to_prune(maxfiles)
         if shared:
             params["shared"] = 1
 
@@ -324,11 +318,9 @@ class StorageManager:
             nodes: Comma-separated list of nodes
             shared: Shared storage
         """
-        params = {"storage": storage, "type": "lvm", "vgname": vgname}
+        params: dict[str, Any] = {"storage": storage, "type": "lvm", "vgname": vgname}
         if content:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
@@ -355,16 +347,14 @@ class StorageManager:
             content: Content types
             nodes: Comma-separated list of nodes
         """
-        params = {
+        params: dict[str, Any] = {
             "storage": storage,
             "type": "lvmthin",
             "vgname": vgname,
             "thinpool": thinpool,
         }
         if content:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
@@ -391,11 +381,9 @@ class StorageManager:
             sparse: Use sparse volumes
             blocksize: Block size (4k, 8k, 16k, etc.)
         """
-        params = {"storage": storage, "type": "zfspool", "pool": pool}
+        params: dict[str, Any] = {"storage": storage, "type": "zfspool", "pool": pool}
         if content:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
@@ -428,7 +416,7 @@ class StorageManager:
             nodes: Comma-separated list of nodes
             krbd: Use krbd (kernel RBD)
         """
-        params = {
+        params: dict[str, Any] = {
             "storage": storage,
             "type": "rbd",
             "pool": pool,
@@ -437,9 +425,7 @@ class StorageManager:
         if username:
             params["username"] = username
         if content:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
@@ -473,10 +459,10 @@ class StorageManager:
             fingerprint: PBS server fingerprint
             content: Content types (typically "backup")
             nodes: Comma-separated list of nodes
-            maxfiles: Maximum backup files
+            maxfiles: Deprecated, use prune_backups (maxfiles=3 is keep-last=3)
             prune_backups: Prune settings
         """
-        params = {
+        params: dict[str, Any] = {
             "storage": storage,
             "type": "pbs",
             "server": server,
@@ -488,16 +474,12 @@ class StorageManager:
         if fingerprint:
             params["fingerprint"] = fingerprint
         if content:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
-        if maxfiles:
-            params["maxfiles"] = maxfiles
-        if prune_backups:
-            params["prune-backups"] = prune_backups
+        if prune_backups or maxfiles is not None:
+            params["prune-backups"] = prune_backups or _maxfiles_to_prune(maxfiles)
 
         await self.proxmox.storage.post(**params)
 
@@ -520,25 +502,23 @@ class StorageManager:
             enabled: Enable/disable storage
             content: Content types
             nodes: Node list
-            maxfiles: Maximum backup files
+            maxfiles: Deprecated, use prune_backups (maxfiles=3 is keep-last=3)
             prune_backups: Prune settings
             delete: List of settings to delete
             **other_config: Other storage-specific parameters
         """
-        params = {}
+        params: dict[str, Any] = {}
         if enabled is not None:
             params["disable"] = 0 if enabled else 1
         if content is not None:
-            content_str = ",".join(
-                [c.value if isinstance(c, ContentType) else c for c in content]
-            )
+            content_str = ",".join([c.value if isinstance(c, ContentType) else c for c in content])
             params["content"] = content_str
         if nodes is not None:
             params["nodes"] = nodes
-        if maxfiles is not None:
-            params["maxfiles"] = maxfiles
         if prune_backups is not None:
             params["prune-backups"] = prune_backups
+        elif maxfiles is not None:
+            params["prune-backups"] = _maxfiles_to_prune(maxfiles)
         if delete:
             params["delete"] = delete
 
