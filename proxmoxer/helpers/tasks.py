@@ -9,15 +9,18 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any, Callable
 
+from ._utils import StrEnum
+from ..tools.tasks import is_success
 from ..types import ResponseData
 
 logger = logging.getLogger(__name__)
 
+LOG_PAGE_SIZE = 1000
 
-class TaskStatus(str, Enum):
+
+class TaskStatus(StrEnum):
     """Task status."""
 
     RUNNING = "running"
@@ -45,6 +48,12 @@ class Task:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Task:
         """Create Task from API response."""
+        status = data.get("status")
+        exitstatus = data.get("exitstatus")
+        # The lists of tasks give the exit status of the finished ones as their status
+        if exitstatus is None and (status or "running").lower() not in ("running", "stopped"):
+            exitstatus = status
+
         return cls(
             upid=data.get("upid", ""),
             node=data.get("node", ""),
@@ -52,8 +61,8 @@ class Task:
             pstart=data.get("pstart", 0),
             starttime=data.get("starttime", 0),
             type=data.get("type", ""),
-            status=data.get("status"),
-            exitstatus=data.get("exitstatus"),
+            status=status,
+            exitstatus=exitstatus,
             user=data.get("user"),
             id=data.get("id"),
             endtime=data.get("endtime"),
@@ -62,17 +71,17 @@ class Task:
     @property
     def is_running(self) -> bool:
         """Check if task is still running."""
-        return self.status == TaskStatus.RUNNING.value or self.status is None
+        return (self.status or "running").lower() == "running"
 
     @property
     def is_successful(self) -> bool:
-        """Check if task completed successfully."""
-        return self.exitstatus == TaskStatus.OK.value
+        """Check if task completed successfully, even with warnings."""
+        return is_success(self.exitstatus)
 
     @property
     def is_error(self) -> bool:
         """Check if task ended with error."""
-        return self.exitstatus and self.exitstatus != TaskStatus.OK.value
+        return bool(self.exitstatus) and not self.is_successful
 
 
 class TasksHelper:
@@ -106,7 +115,8 @@ class TasksHelper:
         """
         Parse UPID into components.
 
-        UPID format: UPID:node:pid:pstart:starttime:type:id:user@realm
+        UPID format: UPID:node:pid:pstart:starttime:type:id:user@realm:
+        Proxmox Backup Server adds a task_id after pstart.
 
         Args:
             upid: Task UPID string
@@ -118,14 +128,17 @@ class TasksHelper:
         if len(parts) < 8 or parts[0] != "UPID":
             raise ValueError(f"Invalid UPID format: {upid}")
 
+        task_id = [parts.pop(4)] if len(parts) == 10 else []
+
         return {
             "node": parts[1],
             "pid": parts[2],
             "pstart": parts[3],
             "starttime": parts[4],
             "type": parts[5],
-            "id": parts[6] if len(parts) > 6 else "",
-            "user": parts[7] if len(parts) > 7 else "",
+            "id": parts[6],
+            "user": parts[7],
+            **({"task_id": task_id[0]} if task_id else {}),
         }
 
     async def get_task_status(self, upid: str, node: str | None = None) -> Task:
@@ -174,6 +187,18 @@ class TasksHelper:
         return await self.proxmox.nodes(node).tasks(upid).log.get(
             start=start, limit=limit
         )
+
+    async def _read_log(self, upid: str, node: str, start: int = 0) -> list[str]:
+        """Read all the lines that a log has now, from a line to the last one."""
+        lines: list[str] = []
+        while True:
+            page = await self.get_task_log(upid, node, start=start + len(lines), limit=LOG_PAGE_SIZE)
+            # What Proxmox answers when there is no line yet
+            if len(page) == 1 and page[0].get("t") == "no content":
+                return lines
+            lines += [entry.get("t", "") for entry in page]
+            if len(page) < LOG_PAGE_SIZE:
+                return lines
 
     async def stop_task(self, upid: str, node: str | None = None) -> None:
         """
@@ -228,19 +253,13 @@ class TasksHelper:
 
             if not task.is_running:
                 if task.is_error:
+                    message = f"Task {upid} failed with status '{task.exitstatus}'"
                     # Get last few log lines for error context
                     try:
-                        log = await self.get_task_log(upid, node, start=0, limit=10)
-                        error_msg = "\n".join(
-                            [entry.get("t", "") for entry in log[-5:]]
-                        )
-                        raise RuntimeError(
-                            f"Task {upid} failed with status '{task.exitstatus}': {error_msg}"
-                        )
+                        log = await self._read_log(upid, node)
                     except Exception as e:
-                        raise RuntimeError(
-                            f"Task {upid} failed with status '{task.exitstatus}'"
-                        ) from e
+                        raise RuntimeError(message) from e
+                    raise RuntimeError(": ".join([message, "\n".join(log[-5:])]))
                 return task
 
             if timeout is not None:
@@ -275,15 +294,18 @@ class TasksHelper:
             asyncio.TimeoutError: If timeout is reached
             RuntimeError: If any task fails and raise_on_error is True
         """
-        tasks = await asyncio.gather(
-            *[
-                self.wait_for_task(
-                    upid, timeout=timeout, poll_interval=poll_interval
-                )
-                for upid in upids
-            ],
-            return_exceptions=not raise_on_error,
-        )
+        waits = [
+            asyncio.ensure_future(
+                self.wait_for_task(upid, timeout=timeout, poll_interval=poll_interval)
+            )
+            for upid in upids
+        ]
+        try:
+            tasks = await asyncio.gather(*waits, return_exceptions=not raise_on_error)
+        finally:
+            # gather() lets the others run when one of them fails
+            for wait in waits:
+                wait.cancel()
 
         if not raise_on_error:
             # Filter out exceptions
@@ -346,13 +368,8 @@ class TasksHelper:
         while True:
             task = await self.get_task_status(upid, node)
 
-            # Get new log lines
-            log_entries = await self.get_task_log(
-                upid, node, start=start, limit=1000
-            )
-
-            for entry in log_entries:
-                line = entry.get("t", "")
+            # Get new log lines: read after the status, so none is missing at the end
+            for line in await self._read_log(upid, node, start):
                 if callback:
                     callback(line)
                 else:
@@ -371,6 +388,7 @@ class TasksHelper:
         errors: bool = False,
         limit: int | None = None,
         start: int | None = None,
+        source: str | None = None,
     ) -> list[Task]:
         """
         List tasks on a node.
@@ -381,6 +399,7 @@ class TasksHelper:
             errors: Only show tasks with errors
             limit: Limit number of results
             start: Start at specific offset
+            source: Which tasks to list: archive (the finished ones, default), active or all
 
         Returns:
             List of Task objects
@@ -394,6 +413,8 @@ class TasksHelper:
             params["limit"] = limit
         if start:
             params["start"] = start
+        if source:
+            params["source"] = source
 
         data: ResponseData = await self.proxmox.nodes(node).tasks.get(**params)
         return [Task.from_dict(t) for t in data]
@@ -413,14 +434,10 @@ class TasksHelper:
         Returns:
             List of Task objects
         """
-        params = {}
-        if errors:
-            params["errors"] = 1
-        if limit:
-            params["limit"] = limit
-
-        data: ResponseData = await self.proxmox.cluster.tasks.get(**params)
-        return [Task.from_dict(t) for t in data]
+        # This endpoint has no filter, it only knows the recent tasks
+        data: ResponseData = await self.proxmox.cluster.tasks.get()
+        tasks = [Task.from_dict(t) for t in data]
+        return [t for t in tasks if t.is_error or not errors][:limit]
 
     async def get_active_tasks(self, node: str | None = None) -> list[Task]:
         """
@@ -433,7 +450,7 @@ class TasksHelper:
             List of running Task objects
         """
         if node:
-            tasks = await self.list_node_tasks(node)
+            tasks = await self.list_node_tasks(node, source="active")
         else:
             tasks = await self.list_cluster_tasks()
 

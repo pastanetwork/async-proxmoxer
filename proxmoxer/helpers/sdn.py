@@ -8,15 +8,15 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any
 
+from ._utils import StrEnum
 from ..types import ResponseData
 
 logger = logging.getLogger(__name__)
 
 
-class ZoneType(str, Enum):
+class ZoneType(StrEnum):
     """SDN zone types."""
 
     VLAN = "vlan"
@@ -26,7 +26,7 @@ class ZoneType(str, Enum):
     SIMPLE = "simple"
 
 
-class ControllerType(str, Enum):
+class ControllerType(StrEnum):
     """SDN controller types."""
 
     EVPN = "evpn"
@@ -34,7 +34,7 @@ class ControllerType(str, Enum):
     ISIS = "isis"
 
 
-class IPAMType(str, Enum):
+class IPAMType(StrEnum):
     """IPAM types."""
 
     PVE = "pve"
@@ -707,8 +707,9 @@ class SDNManager:
         self,
         dns: str,
         url: str,
-        key: str | None = None,
+        key: str,
         reversemaskv6: int | None = None,
+        type: str = "powerdns",
     ) -> None:
         """
         Create DNS configuration.
@@ -718,10 +719,9 @@ class SDNManager:
             url: DNS server URL
             key: API key
             reversemaskv6: Reverse DNS IPv6 prefix length
+            type: Kind of DNS server
         """
-        params = {"dns": dns, "url": url}
-        if key:
-            params["key"] = key
+        params: dict[str, Any] = {"dns": dns, "type": type, "url": url, "key": key}
         if reversemaskv6 is not None:
             params["reversemaskv6"] = reversemaskv6
 

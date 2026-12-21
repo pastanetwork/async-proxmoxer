@@ -8,15 +8,15 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any
 
+from ._utils import StrEnum
 from ..types import ResponseData
 
 logger = logging.getLogger(__name__)
 
 
-class HAState(str, Enum):
+class HAState(StrEnum):
     """HA resource state."""
 
     STARTED = "started"
@@ -26,7 +26,7 @@ class HAState(str, Enum):
     IGNORED = "ignored"
 
 
-class BackupMode(str, Enum):
+class BackupMode(StrEnum):
     """Backup mode."""
 
     SNAPSHOT = "snapshot"
@@ -34,7 +34,7 @@ class BackupMode(str, Enum):
     STOP = "stop"
 
 
-class BackupCompression(str, Enum):
+class BackupCompression(StrEnum):
     """Backup compression type."""
 
     NONE = "0"
@@ -1057,7 +1057,7 @@ class ClusterManager:
         if migration is not None:
             params["migration"] = migration
         if next_id is not None:
-            params["next_id"] = next_id
+            params["next-id"] = next_id
         if notify is not None:
             params["notify"] = notify
         if tag_style is not None:

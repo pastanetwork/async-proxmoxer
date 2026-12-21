@@ -17,6 +17,13 @@ from .firewall import (
     FirewallIPSetEntry,
     FirewallRef,
     FirewallLogEntry,
+    ClusterFirewallManager,
+    ClusterFirewallOptions,
+    FirewallGroup,
+    FirewallMacro,
+    NodeFirewallManager,
+    NodeFirewallOptions,
+    SecurityGroupManager,
 )
 
 from .access import (
@@ -133,6 +140,13 @@ __all__ = [
     "FirewallIPSetEntry",
     "FirewallRef",
     "FirewallLogEntry",
+    "ClusterFirewallManager",
+    "ClusterFirewallOptions",
+    "FirewallGroup",
+    "FirewallMacro",
+    "NodeFirewallManager",
+    "NodeFirewallOptions",
+    "SecurityGroupManager",
     # Access
     "AccessManager",
     "User",

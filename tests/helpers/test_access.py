@@ -156,14 +156,16 @@ class TestRoleManagement:
         assert len(result) == 1
         assert isinstance(result[0], Role)
 
-    async def test_get_role(self, access_manager, sample_role_data):
+    async def test_get_role(self, access_manager):
         """Test getting role details."""
-        access_manager.proxmox.access.roles("Administrator").get.return_value = sample_role_data
+        access_manager.proxmox.access.roles("Auditor").get.return_value = {
+            "Sys.Audit": 1,
+            "VM.Audit": 1,
+        }
 
-        result = await access_manager.get_role("Administrator")
+        result = await access_manager.get_role("Auditor")
 
-        assert isinstance(result, Role)
-        assert result.special is True
+        assert result == Role(roleid="Auditor", privs=["Sys.Audit", "VM.Audit"])
 
     async def test_create_role(self, access_manager):
         """Test creating role."""
@@ -292,7 +294,8 @@ class TestAPITokens:
             "value": "secret-token-value",
             "info": {"tokenid": "test"}
         }
-        access_manager.proxmox.access.users("user@pve").token.post.return_value = token_response
+        token = access_manager.proxmox.access.users("user@pve").token("test")
+        token.post.return_value = token_response
 
         result = await access_manager.create_token(
             "user@pve",
@@ -301,7 +304,8 @@ class TestAPITokens:
             privsep=False
         )
 
-        assert "value" in result or result == token_response
+        assert result == token_response
+        token.post.assert_called_once_with(comment="Test token", privsep=0)
 
     async def test_update_token(self, access_manager):
         """Test updating API token."""

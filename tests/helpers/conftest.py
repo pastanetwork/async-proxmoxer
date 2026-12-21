@@ -2,39 +2,40 @@
 Pytest configuration and fixtures for helper module tests.
 """
 
+from unittest.mock import AsyncMock
+
 import pytest
-from unittest.mock import AsyncMock, MagicMock, Mock
-from typing import Any
 
 
 class AsyncMockAPI:
     """
-    Generic async mock for Proxmox API endpoints.
-    Automatically creates async mocks for any attribute access.
+    Async mock of the Proxmox API.
+
+    The same path always gives the same mock, so that a test can set the answer of
+    proxmox.nodes("pve1").status.get before the helper calls it, and check it after.
     """
 
+    METHODS = ("get", "post", "put", "delete", "create", "set")
+
     def __init__(self):
-        self._mocks = {}
+        self._children = {}
+
+    def _child(self, key, create):
+        if key not in self._children:
+            self._children[key] = create()
+        return self._children[key]
 
     def __getattr__(self, name):
-        if name.startswith('_'):
-            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return self._child(name, AsyncMock if name in self.METHODS else AsyncMockAPI)
 
-        if name not in self._mocks:
-            # Check if this is a known HTTP method
-            if name in ('get', 'post', 'put', 'delete'):
-                self._mocks[name] = AsyncMock()
-            else:
-                # Create a callable that returns another AsyncMockAPI
-                def _create_child(*args, **kwargs):
-                    return AsyncMockAPI()
-                self._mocks[name] = Mock(side_effect=_create_child)
-
-        return self._mocks[name]
-
-    def __call__(self, *args, **kwargs):
-        """Allow the mock to be called (for parameterized endpoints)."""
-        return AsyncMockAPI()
+    def __call__(self, *path):
+        """Get the mock of a parameterized path, where 100 and "100" are the same."""
+        node = self
+        for segment in "/".join(map(str, path)).split("/"):
+            node = node._child(segment, AsyncMockAPI)
+        return node
 
 
 @pytest.fixture

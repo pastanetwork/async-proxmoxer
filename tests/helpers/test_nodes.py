@@ -179,7 +179,12 @@ class TestVMManagement:
         """Test creating LXC container."""
         node_manager._node_api.lxc.post.return_value = "UPID:test"
 
-        result = await node_manager.create_vm(101, VMType.LXC, memory=512)
+        with pytest.raises(ValueError, match="ostemplate"):
+            await node_manager.create_vm(101, VMType.LXC, memory=512)
+
+        result = await node_manager.create_vm(
+            101, VMType.LXC, memory=512, ostemplate="local:vztmpl/debian.tar.zst"
+        )
 
         assert result == "UPID:test"
         node_manager._node_api.lxc.post.assert_called_once()
@@ -358,21 +363,24 @@ class TestQemuAgent:
 
     async def test_agent_get_info(self, node_manager):
         """Test getting agent info."""
-        agent_data = {"version": "5.2.0", "supported-commands": []}
-        node_manager._node_api.qemu(100).agent("get-info").get.return_value = agent_data
+        agent_data = {"result": {"version": "5.2.0", "supported_commands": [{"name": "x"}]}}
+        node_manager._node_api.qemu(100).agent.info.get.return_value = agent_data
 
         result = await node_manager.agent_get_info(100)
 
         assert isinstance(result, QemuAgentInfo)
         assert result.version == "5.2.0"
+        assert result.supported_commands == [{"name": "x"}]
 
     async def test_agent_get_osinfo(self, node_manager):
         """Test getting OS info via agent."""
         os_data = {
-            "id": "ubuntu",
-            "name": "Ubuntu",
-            "version": "22.04",
-            "kernel-release": "5.15.0",
+            "result": {
+                "id": "ubuntu",
+                "name": "Ubuntu",
+                "version": "22.04",
+                "kernel-release": "5.15.0",
+            }
         }
         node_manager._node_api.qemu(100).agent("get-osinfo").get.return_value = os_data
 

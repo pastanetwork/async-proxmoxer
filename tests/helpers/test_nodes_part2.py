@@ -64,13 +64,18 @@ class TestNetwork:
 
     async def test_update_network_interface(self, node_manager):
         """Test updating network interface."""
+        interface = node_manager._node_api.network("vmbr0")
+        interface.get.return_value = {"type": "bridge", "method": "static"}
+
         await node_manager.update_network_interface(
             iface="vmbr0",
             address="192.168.1.200",
             comments="Updated interface"
         )
 
-        node_manager._node_api.network("vmbr0").put.assert_called_once()
+        interface.put.assert_called_once_with(
+            address="192.168.1.200", comments="Updated interface", type="bridge"
+        )
 
     async def test_delete_network_interface(self, node_manager):
         """Test deleting network interface."""
@@ -150,9 +155,7 @@ class TestCertificates:
         cert_pem = "-----BEGIN CERTIFICATE-----\nMIIC...\n-----END CERTIFICATE-----"
         key_pem = "-----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----"
 
-        cert_data = [
-            {"filename": "custom.pem", "fingerprint": "DD:EE:FF"}
-        ]
+        cert_data = {"filename": "custom.pem", "fingerprint": "DD:EE:FF"}
         node_manager._node_api.certificates.custom.post.return_value = cert_data
 
         result = await node_manager.upload_custom_certificate(
@@ -162,8 +165,7 @@ class TestCertificates:
             restart=True
         )
 
-        assert len(result) == 1
-        assert isinstance(result[0], Certificate)
+        assert result == Certificate(filename="custom.pem", fingerprint="DD:EE:FF")
 
     async def test_delete_custom_certificate(self, node_manager):
         """Test deleting custom certificate."""
@@ -258,6 +260,7 @@ class TestAPTManagement:
     async def test_change_apt_repository(self, node_manager):
         """Test changing APT repository."""
         await node_manager.change_apt_repository(
+            path="/etc/apt/sources.list",
             index=0,
             enabled=True,
             digest="abc123"

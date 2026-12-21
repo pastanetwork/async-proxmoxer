@@ -7,16 +7,17 @@ including endpoints (SMTP, Gotify, webhook), matchers, and targets.
 from __future__ import annotations
 
 import logging
+from base64 import b64encode
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any
 
+from ._utils import StrEnum, to_list
 from ..types import ResponseData
 
 logger = logging.getLogger(__name__)
 
 
-class EndpointType(str, Enum):
+class EndpointType(StrEnum):
     """Notification endpoint types."""
 
     SENDMAIL = "sendmail"
@@ -25,13 +26,21 @@ class EndpointType(str, Enum):
     WEBHOOK = "webhook"
 
 
-class NotificationSeverity(str, Enum):
+class NotificationSeverity(StrEnum):
     """Notification severity levels."""
 
     INFO = "info"
     NOTICE = "notice"
     WARNING = "warning"
     ERROR = "error"
+
+
+def _encode_property(text: str) -> str:
+    """Write "Name: value" as Proxmox expects it. Its own format is kept."""
+    if text.startswith("name="):
+        return text
+    name, _, value = text.partition(":")
+    return f"name={name.strip()},value={b64encode(value.strip().encode()).decode()}"
 
 
 @dataclass
@@ -59,7 +68,7 @@ class SMTPEndpoint(NotificationEndpoint):
     """SMTP notification endpoint."""
 
     server: str | None = None
-    port: int = 25
+    port: int | None = None
     username: str | None = None
     mailto: list[str] | None = None
     mailto_user: list[str] | None = None
@@ -68,19 +77,16 @@ class SMTPEndpoint(NotificationEndpoint):
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SMTPEndpoint:
         """Create SMTPEndpoint from API response."""
-        mailto = data.get("mailto", "")
-        mailto_user = data.get("mailto-user", "")
-
         return cls(
             name=data.get("name", ""),
             type="smtp",
             disable=bool(data.get("disable", 0)),
             comment=data.get("comment"),
             server=data.get("server"),
-            port=data.get("port", 25),
+            port=data.get("port"),
             username=data.get("username"),
-            mailto=mailto.split(",") if mailto else None,
-            mailto_user=mailto_user.split(",") if mailto_user else None,
+            mailto=to_list(data.get("mailto")),
+            mailto_user=to_list(data.get("mailto-user")),
             from_address=data.get("from-address"),
         )
 
@@ -122,18 +128,14 @@ class NotificationMatcher:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> NotificationMatcher:
         """Create NotificationMatcher from API response."""
-        target = data.get("target", "")
-        match_field = data.get("match-field", "")
-        match_severity = data.get("match-severity", "")
-        match_calendar = data.get("match-calendar", "")
-
         return cls(
             name=data.get("name", ""),
-            target=target.split(",") if target else None,
+            target=to_list(data.get("target")),
             mode=data.get("mode", "all"),
-            match_field=match_field.split(",") if match_field else None,
-            match_severity=match_severity.split(",") if match_severity else None,
-            match_calendar=match_calendar.split(",") if match_calendar else None,
+            match_field=to_list(data.get("match-field")),
+            # Each entry can hold several severities
+            match_severity=to_list(",".join(data.get("match-severity") or [])),
+            match_calendar=to_list(data.get("match-calendar")),
             invert_match=bool(data.get("invert-match", 0)),
             disable=bool(data.get("disable", 0)),
             comment=data.get("comment"),
@@ -154,10 +156,9 @@ class NotificationTarget:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> NotificationTarget:
         """Create NotificationTarget from API response."""
-        endpoints = data.get("endpoints", "")
         return cls(
             name=data.get("name", ""),
-            endpoints=endpoints.split(",") if endpoints else None,
+            endpoints=to_list(data.get("endpoints")),
             comment=data.get("comment"),
             disable=bool(data.get("disable", 0)) if data.get("disable") is not None else None,
             origin=data.get("origin"),
@@ -176,6 +177,7 @@ class NotificationManager:
         >>> await notif.create_smtp_endpoint(
         ...     name="email",
         ...     server="smtp.example.com",
+        ...     from_address="proxmox@example.com",
         ...     mailto=["admin@example.com"]
         ... )
         >>> await notif.create_matcher(
@@ -203,7 +205,8 @@ class NotificationManager:
         Returns:
             List of NotificationEndpoint objects
         """
-        data: ResponseData = await self.proxmox.cluster.notifications.endpoints.get()
+        # "endpoints" only lists the types that exist, not the endpoints
+        data: ResponseData = await self.proxmox.cluster.notifications.targets.get()
         return [NotificationEndpoint.from_dict(e) for e in data]
 
     async def create_sendmail_endpoint(
@@ -228,9 +231,9 @@ class NotificationManager:
         """
         params = {"name": name}
         if mailto:
-            params["mailto"] = ",".join(mailto)
+            params["mailto"] = mailto
         if mailto_user:
-            params["mailto-user"] = ",".join(mailto_user)
+            params["mailto-user"] = mailto_user
         if from_address:
             params["from-address"] = from_address
         if comment:
@@ -246,13 +249,14 @@ class NotificationManager:
         server: str,
         mailto: list[str] | None = None,
         mailto_user: list[str] | None = None,
-        port: int = 25,
+        port: int | None = None,
         username: str | None = None,
         password: str | None = None,
         from_address: str | None = None,
         author: str | None = None,
         comment: str | None = None,
         disable: bool = False,
+        mode: str | None = None,
     ) -> None:
         """
         Create SMTP notification endpoint.
@@ -262,25 +266,32 @@ class NotificationManager:
             server: SMTP server
             mailto: Email addresses
             mailto_user: User IDs to notify
-            port: SMTP port
+            port: SMTP port (default: the usual one for the mode)
             username: SMTP username
             password: SMTP password
-            from_address: From address
+            from_address: From address, required by Proxmox
             author: Author name
             comment: Comment
             disable: Disable endpoint
+            mode: Encryption (tls, starttls or insecure, default: tls)
         """
-        params = {"name": name, "server": server, "port": port}
+        if not from_address:
+            raise ValueError("Proxmox requires from_address for an SMTP endpoint")
+
+        params: dict[str, Any] = {"name": name, "server": server}
+        if port:
+            params["port"] = port
+        if mode:
+            params["mode"] = mode
         if mailto:
-            params["mailto"] = ",".join(mailto)
+            params["mailto"] = mailto
         if mailto_user:
-            params["mailto-user"] = ",".join(mailto_user)
+            params["mailto-user"] = mailto_user
         if username:
             params["username"] = username
         if password:
             params["password"] = password
-        if from_address:
-            params["from-address"] = from_address
+        params["from-address"] = from_address
         if author:
             params["author"] = author
         if comment:
@@ -323,7 +334,7 @@ class NotificationManager:
         method: str = "POST",
         header: list[str] | None = None,
         body: str | None = None,
-        secret: str | None = None,
+        secret: str | list[str] | None = None,
         comment: str | None = None,
         disable: bool = False,
     ) -> None:
@@ -333,20 +344,21 @@ class NotificationManager:
         Args:
             name: Endpoint name
             url: Webhook URL
-            method: HTTP method (POST, PUT)
+            method: HTTP method (POST, PUT, GET)
             header: HTTP headers (format: "Name: value")
-            body: Request body template
-            secret: Secret for HMAC signature
+            body: Request body template, not encoded
+            secret: Secrets that the templates can use (format: "name: value")
             comment: Comment
             disable: Disable endpoint
         """
-        params = {"name": name, "url": url, "method": method}
+        params: dict[str, Any] = {"name": name, "url": url, "method": method.lower()}
         if header:
-            params["header"] = header
+            params["header"] = [_encode_property(h) for h in header]
         if body:
-            params["body"] = body
+            params["body"] = b64encode(body.encode()).decode()
         if secret:
-            params["secret"] = secret
+            secrets = [secret] if isinstance(secret, str) else secret
+            params["secret"] = [_encode_property(s) for s in secrets]
         if comment:
             params["comment"] = comment
         if disable:
@@ -405,7 +417,7 @@ class NotificationManager:
             from_address: From address
             comment: Comment
             disable: Disable endpoint
-            delete: Properties to delete
+            delete: Comma-separated list of properties to delete
         """
         params = {}
         if server is not None:
@@ -413,7 +425,7 @@ class NotificationManager:
         if port is not None:
             params["port"] = port
         if mailto is not None:
-            params["mailto"] = ",".join(mailto)
+            params["mailto"] = mailto
         if username is not None:
             params["username"] = username
         if password is not None:
@@ -425,7 +437,7 @@ class NotificationManager:
         if disable is not None:
             params["disable"] = 1 if disable else 0
         if delete:
-            params["delete"] = delete
+            params["delete"] = to_list(delete)
 
         await self.proxmox.cluster.notifications.endpoints.smtp(name).put(**params)
 
@@ -451,27 +463,15 @@ class NotificationManager:
         elif type_str == "webhook":
             await self.proxmox.cluster.notifications.endpoints.webhook(name).delete()
 
-    async def test_endpoint(self, name: str, type: EndpointType | str) -> None:
+    async def test_endpoint(self, name: str, type: EndpointType | str | None = None) -> None:
         """
-        Test notification endpoint.
+        Send a test notification to an endpoint.
 
         Args:
             name: Endpoint name
-            type: Endpoint type
+            type: Endpoint type, not used: the name is enough
         """
-        if isinstance(type, EndpointType):
-            type_str = type.value
-        else:
-            type_str = type
-
-        if type_str == "smtp":
-            await self.proxmox.cluster.notifications.endpoints.smtp(name).test.post()
-        elif type_str == "sendmail":
-            await self.proxmox.cluster.notifications.endpoints.sendmail(name).test.post()
-        elif type_str == "gotify":
-            await self.proxmox.cluster.notifications.endpoints.gotify(name).test.post()
-        elif type_str == "webhook":
-            await self.proxmox.cluster.notifications.endpoints.webhook(name).test.post()
+        await self.proxmox.cluster.notifications.targets(name).test.post()
 
     # Matchers
     async def list_matchers(self) -> list[NotificationMatcher]:
@@ -517,24 +517,21 @@ class NotificationManager:
             name: Matcher name
             target: Target names
             mode: Match mode (all, any)
-            match_field: Field matchers (e.g., "type:fencing")
-            match_severity: Severity filter
+            match_field: Field matchers (e.g., "exact:type=fencing" or "regex:hostname=^pve")
+            match_severity: Severities to match, any of them
             match_calendar: Calendar matchers
             invert_match: Invert match
             comment: Comment
             disable: Disable matcher
         """
-        params = {"name": name, "target": ",".join(target), "mode": mode}
+        params = {"name": name, "target": target, "mode": mode}
         if match_field:
-            params["match-field"] = ",".join(match_field)
+            params["match-field"] = match_field
         if match_severity:
-            severity_strs = [
-                s.value if isinstance(s, NotificationSeverity) else s
-                for s in match_severity
-            ]
-            params["match-severity"] = ",".join(severity_strs)
+            # In a single entry: separate ones would all have to match with mode "all"
+            params["match-severity"] = [",".join(match_severity)]
         if match_calendar:
-            params["match-calendar"] = ",".join(match_calendar)
+            params["match-calendar"] = match_calendar
         if invert_match:
             params["invert-match"] = 1
         if comment:
@@ -550,7 +547,7 @@ class NotificationManager:
         target: list[str] | None = None,
         mode: str | None = None,
         match_field: list[str] | None = None,
-        match_severity: list[str] | None = None,
+        match_severity: list[str | NotificationSeverity] | None = None,
         match_calendar: list[str] | None = None,
         invert_match: bool | None = None,
         comment: str | None = None,
@@ -570,19 +567,19 @@ class NotificationManager:
             invert_match: Invert match
             comment: Comment
             disable: Disable matcher
-            delete: Properties to delete
+            delete: Comma-separated list of properties to delete
         """
         params = {}
         if target is not None:
-            params["target"] = ",".join(target)
+            params["target"] = target
         if mode is not None:
             params["mode"] = mode
         if match_field is not None:
-            params["match-field"] = ",".join(match_field)
+            params["match-field"] = match_field
         if match_severity is not None:
-            params["match-severity"] = ",".join(match_severity)
+            params["match-severity"] = [",".join(match_severity)]
         if match_calendar is not None:
-            params["match-calendar"] = ",".join(match_calendar)
+            params["match-calendar"] = match_calendar
         if invert_match is not None:
             params["invert-match"] = 1 if invert_match else 0
         if comment is not None:
@@ -590,7 +587,7 @@ class NotificationManager:
         if disable is not None:
             params["disable"] = 1 if disable else 0
         if delete:
-            params["delete"] = delete
+            params["delete"] = to_list(delete)
 
         await self.proxmox.cluster.notifications.matchers(name).put(**params)
 
@@ -623,7 +620,11 @@ class NotificationManager:
 
         Returns:
             NotificationTarget object
+
+        Raises:
+            ValueError: If there is no such target
         """
-        data: ResponseData = await self.proxmox.cluster.notifications.targets(name).get()
-        data["name"] = name
-        return NotificationTarget.from_dict(data)
+        for target in await self.list_targets():
+            if target.name == name:
+                return target
+        raise ValueError(f"Target '{name}' not found")

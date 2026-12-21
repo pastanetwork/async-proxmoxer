@@ -7,15 +7,15 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any
 
+from ._utils import StrEnum
 from ..types import ResponseData
 
 logger = logging.getLogger(__name__)
 
 
-class StorageType(str, Enum):
+class StorageType(StrEnum):
     """Storage backend types."""
 
     DIR = "dir"
@@ -33,7 +33,7 @@ class StorageType(str, Enum):
     BTRFS = "btrfs"
 
 
-class ContentType(str, Enum):
+class ContentType(StrEnum):
     """Storage content types."""
 
     IMAGES = "images"
@@ -80,6 +80,11 @@ class Storage:
             maxfiles=data.get("maxfiles"),
             prune_backups=data.get("prune-backups"),
         )
+
+
+def _maxfiles_to_prune(maxfiles: int | None) -> str:
+    """Convert maxfiles, that Proxmox VE 8 removed, to what replaces it."""
+    return f"keep-last={maxfiles}" if maxfiles else "keep-all=1"
 
 
 class StorageManager:
@@ -187,7 +192,7 @@ class StorageManager:
             export: NFS export path
             content: Content types (backup, iso, vztmpl, etc.)
             nodes: Comma-separated list of nodes
-            maxfiles: Maximum backup files
+            maxfiles: Deprecated, use prune_backups (maxfiles=3 is keep-last=3)
             prune_backups: Prune settings
             options: NFS mount options
         """
@@ -204,10 +209,8 @@ class StorageManager:
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
-        if maxfiles:
-            params["maxfiles"] = maxfiles
-        if prune_backups:
-            params["prune-backups"] = prune_backups
+        if prune_backups or maxfiles is not None:
+            params["prune-backups"] = prune_backups or _maxfiles_to_prune(maxfiles)
         if options:
             params["options"] = options
 
@@ -238,7 +241,7 @@ class StorageManager:
             domain: Domain
             content: Content types
             nodes: Comma-separated list of nodes
-            maxfiles: Maximum backup files
+            maxfiles: Deprecated, use prune_backups (maxfiles=3 is keep-last=3)
             prune_backups: Prune settings
         """
         params = {
@@ -260,10 +263,8 @@ class StorageManager:
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
-        if maxfiles:
-            params["maxfiles"] = maxfiles
-        if prune_backups:
-            params["prune-backups"] = prune_backups
+        if prune_backups or maxfiles is not None:
+            params["prune-backups"] = prune_backups or _maxfiles_to_prune(maxfiles)
 
         await self.proxmox.storage.post(**params)
 
@@ -285,7 +286,7 @@ class StorageManager:
             path: Directory path
             content: Content types
             nodes: Comma-separated list of nodes
-            maxfiles: Maximum backup files
+            maxfiles: Deprecated, use prune_backups (maxfiles=3 is keep-last=3)
             prune_backups: Prune settings
             shared: Shared storage
         """
@@ -297,10 +298,8 @@ class StorageManager:
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
-        if maxfiles:
-            params["maxfiles"] = maxfiles
-        if prune_backups:
-            params["prune-backups"] = prune_backups
+        if prune_backups or maxfiles is not None:
+            params["prune-backups"] = prune_backups or _maxfiles_to_prune(maxfiles)
         if shared:
             params["shared"] = 1
 
@@ -473,7 +472,7 @@ class StorageManager:
             fingerprint: PBS server fingerprint
             content: Content types (typically "backup")
             nodes: Comma-separated list of nodes
-            maxfiles: Maximum backup files
+            maxfiles: Deprecated, use prune_backups (maxfiles=3 is keep-last=3)
             prune_backups: Prune settings
         """
         params = {
@@ -494,10 +493,8 @@ class StorageManager:
             params["content"] = content_str
         if nodes:
             params["nodes"] = nodes
-        if maxfiles:
-            params["maxfiles"] = maxfiles
-        if prune_backups:
-            params["prune-backups"] = prune_backups
+        if prune_backups or maxfiles is not None:
+            params["prune-backups"] = prune_backups or _maxfiles_to_prune(maxfiles)
 
         await self.proxmox.storage.post(**params)
 
@@ -520,7 +517,7 @@ class StorageManager:
             enabled: Enable/disable storage
             content: Content types
             nodes: Node list
-            maxfiles: Maximum backup files
+            maxfiles: Deprecated, use prune_backups (maxfiles=3 is keep-last=3)
             prune_backups: Prune settings
             delete: List of settings to delete
             **other_config: Other storage-specific parameters
@@ -535,10 +532,10 @@ class StorageManager:
             params["content"] = content_str
         if nodes is not None:
             params["nodes"] = nodes
-        if maxfiles is not None:
-            params["maxfiles"] = maxfiles
         if prune_backups is not None:
             params["prune-backups"] = prune_backups
+        elif maxfiles is not None:
+            params["prune-backups"] = _maxfiles_to_prune(maxfiles)
         if delete:
             params["delete"] = delete
 

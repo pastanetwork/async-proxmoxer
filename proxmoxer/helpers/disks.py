@@ -8,19 +8,21 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any
 
+from ._utils import StrEnum
 from ..types import ResponseData
 
 logger = logging.getLogger(__name__)
 
 
-class DiskType(str, Enum):
+class DiskType(StrEnum):
     """Disk types."""
 
     HDD = "hdd"
     SSD = "ssd"
+    NVME = "nvme"
+    USB = "usb"
     UNKNOWN = "unknown"
 
 
@@ -196,7 +198,7 @@ class DiskManager:
         Args:
             include_partitions: Include partitions
             skipsmart: Skip SMART detection
-            disk_type: Filter by disk type (hdd, ssd)
+            disk_type: Filter by disk type (hdd, ssd, nvme, usb, unknown)
 
         Returns:
             List of Disk objects
@@ -206,14 +208,11 @@ class DiskManager:
             params["include-partitions"] = 1
         if skipsmart:
             params["skipsmart"] = 1
-        if disk_type:
-            if isinstance(disk_type, DiskType):
-                params["type"] = disk_type.value
-            else:
-                params["type"] = disk_type
 
         data: ResponseData = await self._disks_api.list.get(**params)
-        return [Disk.from_dict(d) for d in data]
+        disks = [Disk.from_dict(d) for d in data]
+        # The API can only filter by use, not by kind of disk
+        return [d for d in disks if disk_type is None or d.type == disk_type]
 
     async def get_smart_info(self, disk: str, healthonly: bool = False) -> SMARTInfo:
         """
@@ -254,7 +253,8 @@ class DiskManager:
             List of LVMInfo objects
         """
         data: ResponseData = await self._disks_api.lvm.get()
-        return [LVMInfo.from_dict(vg) for vg in data]
+        # The answer is a tree, with the volume groups at its first level
+        return [LVMInfo.from_dict(vg) for vg in data.get("children", [])]
 
     async def create_lvm(
         self,
@@ -287,7 +287,7 @@ class DiskManager:
             name: Volume group name
             cleanup_disks: Cleanup disks
         """
-        params = {"name": name}
+        params = {}
         if cleanup_disks:
             params["cleanup-disks"] = 1
 
