@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import Any, NoReturn
 
 from .exceptions import SerializationError
 
 # Kept so that existing imports do not break: orjson is never used anymore.
 HAS_ORJSON = False
+
+_ESCAPED_SURROGATE = re.compile(r"\\u[dD][89a-fA-F]")
 
 
 def _reject_constant(name: str) -> NoReturn:
@@ -31,6 +34,14 @@ def _parse_float(value: str) -> float:
     return number
 
 
+def _reject_surrogates(text: str) -> None:
+    """Refuse half of a surrogate pair, which no request can send back to Proxmox."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as e:
+        raise ValueError(f"lone surrogate \\u{ord(text[e.start]):x}") from None
+
+
 def _parse_json(content: bytes | str) -> Any:
     """
     Parse strict JSON.
@@ -40,7 +51,16 @@ def _parse_json(content: bytes | str) -> Any:
     """
     if isinstance(content, (bytes, bytearray)):
         content = content.decode("utf-8")
-    return json.loads(content, parse_constant=_reject_constant, parse_float=_parse_float)
+    else:
+        _reject_surrogates(content)
+
+    data = json.loads(content, parse_constant=_reject_constant, parse_float=_parse_float)
+
+    # json joins the escaped pairs, so what remains is alone
+    if _ESCAPED_SURROGATE.search(content):
+        _reject_surrogates(json.dumps(data, ensure_ascii=False))
+
+    return data
 
 
 class JsonSerializer:
@@ -308,9 +328,9 @@ def get_serializer(
 
 
 __all__ = [
-    "JsonSerializer",
+    "HAS_ORJSON",
     "CommandJsonSerializer",
     "ErrorSerializer",
+    "JsonSerializer",
     "get_serializer",
-    "HAS_ORJSON",
 ]
