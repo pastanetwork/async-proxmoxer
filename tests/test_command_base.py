@@ -1,340 +1,149 @@
-__author__ = "John Hollowell"
-__copyright__ = "(c) John Hollowell 2022"
-__license__ = "MIT"
-
-import tempfile
-from unittest import mock
+import io
 
 import pytest
 
-from proxmoxer.backends import command_base
+from proxmoxer import ConfigurationError, ProxmoxAPI, ResourceException
+from proxmoxer.backends import command_base, local, ssh
+from proxmoxer.exceptions import SSHError
 
-from .api_mock import PVERegistry
 
-# pylint: disable=no-self-use
+class RecordingSession(command_base.CommandBaseSession):
+    """Session that records the commands instead of running them."""
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.commands = []
+        self.files = {}
+        self.result = ("null", "", 0)
 
-class TestResponse:
-    def test_init_all_args(self):
-        resp = command_base.Response(b"content", 200, 201)
+    async def _exec(self, cmd, *, read_only=False):
+        self.commands.append(cmd)
+        return self.result
 
-        assert resp.content == b"content"
-        assert resp.text == "b'content'"
-        assert resp.status_code == 200
-        assert resp.exit_code == 201
-        assert resp.headers == {"content-type": "application/json"}
-        assert str(resp) == "Response (200) b'content'"
+    async def upload_file_obj(self, file_obj, remote_path):
+        self.files[remote_path] = file_obj.read()
 
 
-class TestCommandBaseSession:
-    base_url = PVERegistry.base_url
-    _session = command_base.CommandBaseSession()
-
-    def test_init_all_args(self):
-        sess = command_base.CommandBaseSession(service="SERVICE", timeout=10, sudo=True)
-
-        assert sess.service == "service"
-        assert sess.timeout == 10
-        assert sess.sudo is True
-
-    def test_exec(self):
-        with pytest.raises(NotImplementedError):
-            self._session._exec("command")
-
-    def test_upload_file_obj(self):
-        with pytest.raises(NotImplementedError), tempfile.TemporaryFile("w+b") as f_obj:
-            self._session.upload_file_obj(f_obj, "/tmp/file.iso")
-
-    def test_request_basic(self, mock_exec):
-        resp = self._session.request("GET", self.base_url + "/fake/echo")
-
-        assert resp.status_code == 200
-        assert resp.exit_code == 201
-        assert resp.content == [
-            "pvesh",
-            "get",
-            self.base_url + "/fake/echo",
-            "--output-format",
-            "json",
-        ]
-
-    def test_request_task(self, mock_exec_task):
-        resp = self._session.request("GET", self.base_url + "/stdout")
-
-        assert resp.status_code == 200
-        assert resp.exit_code == 201
-        assert (
-            resp.content == "UPID:node:003094EA:095F1EFE:63E88772:download:file.iso:root@pam:done"
-        )
-
-        resp_stderr = self._session.request("GET", self.base_url + "/stderr")
-
-        assert resp_stderr.status_code == 200
-        assert resp.exit_code == 201
-        assert (
-            resp_stderr.content
-            == "UPID:node:003094EA:095F1EFE:63E88772:download:file.iso:root@pam:done"
-        )
-        # assert False  # DEBUG
-
-    def test_request_error(self, mock_exec_err):
-        resp = self._session.request(
-            "GET", self.base_url + "/fake/echo", data={"thing": "403 Unauthorized"}
-        )
-
-        assert resp.status_code == 403
-        assert resp.exit_code == 501
-        assert (
-            resp.content
-            == "pvesh\nget\nhttps://1.2.3.4:1234/api2/json/fake/echo\n-thing\n403 Unauthorized\n--output-format\njson"
-        )
-
-    def test_request_error_generic(self, mock_exec_err):
-        resp = self._session.request("GET", self.base_url + "/fake/echo", data={"thing": "failure"})
-
-        assert resp.status_code == 500
-        assert resp.exit_code == 501
-        assert (
-            resp.content
-            == "pvesh\nget\nhttps://1.2.3.4:1234/api2/json/fake/echo\n-thing\nfailure\n--output-format\njson"
-        )
-
-    def test_request_sudo(self, mock_exec):
-        resp = command_base.CommandBaseSession(sudo=True).request(
-            "GET", self.base_url + "/fake/echo"
-        )
-
-        assert resp.status_code == 200
-        assert resp.exit_code == 201
-        assert resp.content == [
-            "sudo",
-            "pvesh",
-            "get",
-            self.base_url + "/fake/echo",
-            "--output-format",
-            "json",
-        ]
-
-    def test_request_data(self, mock_exec):
-        resp = self._session.request("GET", self.base_url + "/fake/echo", data={"key": "value"})
-
-        assert resp.status_code == 200
-        assert resp.exit_code == 201
-        assert resp.content == [
-            "pvesh",
-            "get",
-            self.base_url + "/fake/echo",
-            "-key",
-            "value",
-            "--output-format",
-            "json",
-        ]
-
-    def test_request_bytes_data(self, mock_exec):
-        resp = self._session.request(
-            "GET", self.base_url + "/fake/echo", data={"key": b"bytes-value"}
-        )
-
-        assert resp.status_code == 200
-        assert resp.exit_code == 201
-        assert resp.content == [
-            "pvesh",
-            "get",
-            self.base_url + "/fake/echo",
-            "-key",
-            "bytes-value",
-            "--output-format",
-            "json",
-        ]
-
-    def test_request_qemu_exec(self, mock_exec):
-        resp = self._session.request(
-            "POST",
-            self.base_url + "/node/node1/qemu/100/agent/exec",
-            data={"command": "echo 'hello world'"},
-        )
-
-        assert resp.status_code == 200
-        assert resp.exit_code == 201
-        assert resp.content == [
-            "pvesh",
-            "create",
-            self.base_url + "/node/node1/qemu/100/agent/exec",
-            "-command",
-            "echo",
-            "-command",
-            "hello world",
-            "--output-format",
-            "json",
-        ]
-
-    def test_request_qemu_exec_list(self, mock_exec):
-        resp = self._session.request(
-            "POST",
-            self.base_url + "/node/node1/qemu/100/agent/exec",
-            data={"command": ["echo", "hello world"]},
-        )
-
-        assert resp.status_code == 200
-        assert resp.exit_code == 201
-        assert resp.content == [
-            "pvesh",
-            "create",
-            self.base_url + "/node/node1/qemu/100/agent/exec",
-            "-command",
-            "echo",
-            "-command",
-            "hello world",
-            "--output-format",
-            "json",
-        ]
-
-    def test_request_upload(self, mock_exec, mock_upload_file_obj):
-        with tempfile.NamedTemporaryFile("w+b") as f_obj:
-            resp = self._session.request(
-                "POST",
-                self.base_url + "/node/node1/storage/local/upload",
-                data={"content": "iso", "filename": f_obj},
-            )
-
-            assert resp.status_code == 200
-            assert resp.exit_code == 201
-            assert resp.content == [
-                "pvesh",
-                "create",
-                self.base_url + "/node/node1/storage/local/upload",
-                "-content",
-                "iso",
-                "-filename",
-                str(f_obj.name),
-                "-tmpfilename",
-                "/tmp/tmpasdfasdf",
-                "--output-format",
-                "json",
-            ]
-
-
-class TestJsonSimpleSerializer:
-    _serializer = command_base.JsonSimpleSerializer()
-
-    def test_loads_pass(self):
-        input_str = '{"key1": "value1", "key2": "value2"}'
-        exp_output = {"key1": "value1", "key2": "value2"}
-
-        response = command_base.Response(input_str.encode("utf-8"), 200, 201)
-
-        act_output = self._serializer.loads(response)
-
-        assert act_output == exp_output
-
-    def test_loads_not_json(self):
-        input_str = "There was an error with the request"
-        exp_output = {"errors": b"There was an error with the request"}
-
-        response = command_base.Response(input_str.encode("utf-8"), 200, 201)
-
-        act_output = self._serializer.loads(response)
-
-        assert act_output == exp_output
-
-    def test_loads_not_unicode(self):
-        input_str = '{"data": {"key1": "value1", "key2": "value2"}, "errors": {}}\x80'
-        exp_output = {"errors": input_str.encode("utf-8")}
-
-        response = command_base.Response(input_str.encode("utf-8"), 200, 201)
-
-        act_output = self._serializer.loads(response)
-
-        assert act_output == exp_output
-
-    def test_loads_json_preceded_by_non_json(self):
-        input_str = """
-        virtio0: successfully created disk 'local-zfs:vm-7777-disk-0,discard=on,iothread=1,size=4G'
-        "UPID:net2-pve:002605B4:00FB48C2:62B9E7EB:qmcreate:7777:root@pam:"
-        """
-        exp_output = "UPID:net2-pve:002605B4:00FB48C2:62B9E7EB:qmcreate:7777:root@pam:"
-
-        response = command_base.Response(input_str.encode("utf-8"), 200, 201)
-
-        act_output = self._serializer.loads(response)
-
-        assert act_output == exp_output
-
-
-class TestCommandBaseBackend:
-    backend = command_base.CommandBaseBackend()
-    sess = command_base.CommandBaseSession()
-
-    backend.session = sess
-
-    def test_init(self):
-        b = command_base.CommandBaseBackend()
-
-        assert b.session is None
-        assert b.target is None
-
-    def test_get_session(self):
-        assert self.backend.get_session() == self.sess
-
-    def test_get_base_url(self):
-        assert self.backend.get_base_url() == ""
-
-    def test_get_serializer(self):
-        assert isinstance(self.backend.get_serializer(), command_base.JsonSimpleSerializer)
-
-
-@classmethod
-def _exec_echo(_, cmd):
-    # if getting a tmpfile on the remote, return fake tmpfile
-    if cmd == [
-        "python3",
-        "-c",
-        "import tempfile; import sys; tf = tempfile.NamedTemporaryFile(); sys.stdout.write(tf.name)",
-    ]:
-        return b"/tmp/tmpasdfasdf", None
-    return cmd, None, 201
-
-
-@classmethod
-def _exec_err(_, cmd):
-    return None, "\n".join(cmd), 501
-
-
-@classmethod
-def _exec_task(_, cmd):
-    upid = "UPID:node:003094EA:095F1EFE:63E88772:download:file.iso:root@pam:done"
-    if "stderr" in cmd[2]:
-        return None, upid, 501
-    else:
-        return upid, None, 201
-
-
-@classmethod
-def upload_file_obj_echo(_, file_obj, remote_path):
-    return file_obj, remote_path
+class RecordingBackend(command_base.CommandBaseBackend):
+    name = "local"
 
 
 @pytest.fixture
-def mock_upload_file_obj():
-    with mock.patch.object(
-        command_base.CommandBaseSession, "upload_file_obj", upload_file_obj_echo
-    ):
-        yield
+async def recorder(monkeypatch):
+    """ProxmoxAPI whose commands are recorded, and its session."""
+    api = await ProxmoxAPI.create(backend="local")
+    session = RecordingSession()
+    monkeypatch.setattr(api._backend, "_session", session)
+    api._store["session"] = session
+    return api, session
 
 
-@pytest.fixture
-def mock_exec():
-    with mock.patch.object(command_base.CommandBaseSession, "_exec", _exec_echo):
-        yield
+class TestStatusCode:
+    @pytest.mark.parametrize(
+        ("stderr", "exit_code", "expected"),
+        [
+            ("", 0, 200),
+            # A warning is not an error (issue #222 of proxmoxer)
+            ("Warning: 500 things to know", 0, 200),
+            ("500 things failed", 0, 200),
+            ("403 Permission check failed (/vms/100, VM.Audit)\n", 255, 403),
+            ("a warning\n596 Connection timed out", 255, 596),
+            ("no such command", 1, 500),
+            ("", 1, 500),
+        ],
+    )
+    def test_status(self, stderr, exit_code, expected):
+        assert command_base.get_status_code(stderr, exit_code) == expected
 
 
-@pytest.fixture
-def mock_exec_task():
-    with mock.patch.object(command_base.CommandBaseSession, "_exec", _exec_task):
-        yield
+class TestCommands:
+    async def test_paths_and_options(self, recorder):
+        api, session = recorder
+        await api.nodes("pve").qemu(100).status.current.get()
+        await api.nodes("pve").qemu(100).config.put(
+            description="two words; reboot #", onboot=True, name=None, delete=["net0", "net1"]
+        )
+        await api.storage("local").content("local:iso/my file.iso").delete()
+        await api.pools.post(poolid="a")
+
+        suffix = ["--output-format", "json"]
+        assert session.commands == [
+            ["pvesh", "get", "/nodes/pve/qemu/100/status/current", *suffix],
+            [
+                *["pvesh", "set", "/nodes/pve/qemu/100/config"],
+                *["-description", "two words; reboot #", "-onboot", "1"],
+                *["-delete", "net0", "-delete", "net1", *suffix],
+            ],
+            ["pvesh", "delete", "/storage/local/content/local:iso/my file.iso", *suffix],
+            ["pvesh", "create", "/pools", "-poolid", "a", *suffix],
+        ]
+
+    @pytest.mark.parametrize("command", ["echo 'hello world'", ["echo", "hello world"]])
+    async def test_agent_exec(self, recorder, command, monkeypatch):
+        monkeypatch.setattr(command_base.platform, "platform", lambda: "Linux")
+        api, session = recorder
+        await api.nodes("n").qemu(1).agent.exec.post(command=command)
+        assert session.commands[0][3:7] == ["-command", "echo", "-command", "hello world"]
+
+    def test_sudo_and_service(self):
+        session = RecordingSession("PMG", sudo=True)
+        command = session.build_command("GET", "/version", {})
+        assert command[:5] == ["sudo", "-n", "pmgsh", "get", "/version"]
+
+    async def test_result(self, recorder):
+        api, session = recorder
+        # pvesh does not wrap the data, and a field can be called "data"
+        session.result = ('{"data": 1, "other": 2}', "a warning", 0)
+        assert await api.version.get() == {"data": 1, "other": 2}
+
+    async def test_error(self, recorder):
+        api, session = recorder
+        session.result = ("", "400 Parameter verification failed.\nvmid: invalid format", 255)
+
+        with pytest.raises(ResourceException, match="invalid format") as exc_info:
+            await api.version.get()
+
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.exit_code == 255
+
+    async def test_closed(self, recorder):
+        api, session = recorder
+        await session.close()
+        with pytest.raises(SSHError):
+            await api.version.get()
 
 
-@pytest.fixture
-def mock_exec_err():
-    with mock.patch.object(command_base.CommandBaseSession, "_exec", _exec_err):
-        yield
+class TestUpload:
+    async def test_success(self, recorder):
+        api, session = recorder
+        await api.nodes("n").storage("local").upload.post(
+            content="iso", filename=("a.iso", io.BytesIO(b"data"))
+        )
+
+        ((path, content),) = session.files.items()
+        assert content == b"data"
+        # The only name that Proxmox accepts
+        assert path.startswith("/var/tmp/pveupload-")
+        assert int(path.removeprefix("/var/tmp/pveupload-"), 16)
+        (command,) = session.commands
+        assert command[2:9] == [
+            *["/nodes/n/storage/local/upload", "-content", "iso"],
+            *["-filename", "a.iso", "-tmpfilename", path],
+        ]
+
+    async def test_failure_removes_the_file(self, recorder):
+        api, session = recorder
+        session.result = ("", "500 no space", 255)
+
+        with pytest.raises(ResourceException, match="no space"):
+            await api.upload.post(filename=("a.iso", io.BytesIO(b"data")))
+
+        assert session.commands[1] == ["rm", "-f", next(iter(session.files))]
+
+
+class TestServices:
+    @pytest.mark.parametrize("backend", [ssh.Backend, local.Backend])
+    @pytest.mark.parametrize("service", ["PBS", "PDM", "NA"])
+    def test_unsupported(self, backend, service):
+        with pytest.raises(ConfigurationError):
+            backend(**({"host": "h"} if backend is ssh.Backend else {}), service=service)

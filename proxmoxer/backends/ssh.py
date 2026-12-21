@@ -1,8 +1,7 @@
 """
 Async SSH backend for Proxmoxer using asyncssh.
 
-Provides SSH connectivity to remote Proxmox hosts with connection pooling
-and automatic retry.
+Runs pvesh (or pmgsh) on a remote Proxmox host, with connection pooling.
 """
 
 from __future__ import annotations
@@ -12,50 +11,29 @@ __copyright__ = "(c) Oleg Butovich 2013-2025"
 __license__ = "MIT"
 
 import asyncio
+import io
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import asyncssh
 
-from ..core import SERVICES
-from ..exceptions import ConfigurationError, ConnectionError as ProxmoxConnectionError, SSHError
+from ..exceptions import AuthenticationError, SSHError
+from ..exceptions import ConnectionError as ProxmoxConnectionError
 from ..pool import ConnectionPool
-from ..retry import retry_async
-from ..serializers import get_serializer
+from ..retry import RetryStrategy, retry_call
+from .command_base import CommandBaseBackend, CommandBaseSession, shell_join
 
 logger = logging.getLogger(__name__)
 
-
-class AsyncResponse:
-    """Response wrapper for SSH command execution."""
-
-    def __init__(
-        self,
-        status_code: int,
-        content: bytes,
-        text: str,
-        exit_code: int,
-    ) -> None:
-        """
-        Initialize response.
-
-        Args:
-            status_code: HTTP-like status code
-            content: Response content as bytes
-            text: Response content as text
-            exit_code: Command exit code
-        """
-        self.status_code = status_code
-        self.content = content
-        self.text = text
-        self.exit_code = exit_code
-        self.reason = "OK" if status_code == 200 else "Command Failed"
+RETRY_STRATEGY = RetryStrategy(max_attempts=3, initial_delay=1.0)
+UPLOAD_CHUNK_SIZE = 1024 * 1024
 
 
-class SSHSession:
+class SSHSession(CommandBaseSession):
     """
-    Async SSH session with connection pooling and retry.
+    Async SSH session with connection pooling.
 
     Executes pvesh commands on remote Proxmox hosts via SSH.
     """
@@ -68,6 +46,12 @@ class SSHSession:
         user: str = "root",
         password: str | None = None,
         private_key: str | Path | None = None,
+        passphrase: str | None = None,
+        config_file: str | Path | Sequence[str] | None = None,
+        known_hosts: str | Path | None = None,
+        verify_host_key: bool = True,
+        forward_ssh_agent: bool = False,
+        sudo: bool = False,
         service: str = "PVE",
         timeout: float = 30.0,
         connection_pool: ConnectionPool[asyncssh.SSHClientConnection] | None = None,
@@ -81,35 +65,73 @@ class SSHSession:
             user: SSH username
             password: SSH password (if not using key)
             private_key: Path to private key file
-            service: Service type (PVE, PMG, PBS)
-            timeout: Command timeout
+            passphrase: Passphrase of the private key
+            config_file: OpenSSH client configuration (default: ~/.ssh/config)
+            known_hosts: File of the known host keys (default: ~/.ssh/known_hosts)
+            verify_host_key: Refuse a host whose key is not known. False accepts any
+                host, including one that intercepts the connection
+            forward_ssh_agent: Forward the SSH agent to the host
+            sudo: Run the commands with sudo (which must not ask for a password)
+            service: Service type (PVE, PMG)
+            timeout: Timeout in seconds to connect, then for each command
             connection_pool: Optional connection pool
         """
+        super().__init__(service, timeout=timeout, sudo=sudo)
         self.host = host
         self.port = port
         self.user = user
         self.password = password
-        self.private_key = Path(private_key) if private_key else None
-        self.service = service
-        self.timeout = timeout
+        self.private_key = Path(private_key).expanduser() if private_key else None
+        self.passphrase = passphrase
+        self.config_file = config_file
+        self.known_hosts = Path(known_hosts).expanduser() if known_hosts else None
+        self.verify_host_key = verify_host_key
+        self.forward_ssh_agent = forward_ssh_agent
 
         # Connection pool (create if not provided)
         self._pool = connection_pool or ConnectionPool(
             max_connections=10,
             max_keepalive=5,
             keepalive_timeout=300.0,
+            is_alive=lambda conn: not conn.is_closed(),
         )
         self._own_pool = connection_pool is None  # Track if we own the pool
-
-        # Service-specific CLI options
-        self.cli_additional_options = SERVICES[service].get("cli_additional_options", [])
-
-        self._closed = False
+        self._pool_key = f"{host}:{port}:{user}"
 
     async def initialize(self) -> None:
         """Initialize session and pool."""
         if self._own_pool:
             await self._pool.start()
+
+    def _connect_options(self) -> dict[str, Any]:
+        """Build the options of asyncssh.connect()."""
+        options: dict[str, Any] = {
+            "host": self.host,
+            "port": self.port,
+            "username": self.user,
+            "agent_forwarding": self.forward_ssh_agent,
+            "connect_timeout": self.timeout,
+            "login_timeout": self.timeout,
+            "keepalive_interval": 30,
+        }
+
+        if not self.verify_host_key:
+            options["known_hosts"] = None
+        elif self.known_hosts:
+            options["known_hosts"] = str(self.known_hosts)
+
+        if self.config_file:
+            options["config"] = self.config_file
+
+        if self.private_key:
+            options["client_keys"] = [str(self.private_key)]
+            options["passphrase"] = self.passphrase
+        elif self.password:
+            options["password"] = self.password
+            # Trying every key of the agent first can exceed the attempts allowed
+            options["client_keys"] = None
+
+        return options
 
     async def _create_connection(self) -> asyncssh.SSHClientConnection:
         """
@@ -119,185 +141,107 @@ class SSHSession:
             SSH connection object
 
         Raises:
+            AuthenticationError: If the host refuses the credentials
+            SSHError: If the key of the host is not trusted
             ProxmoxConnectionError: If connection fails
         """
+        logger.debug(f"Connecting to {self.user}@{self.host}:{self.port}")
+
         try:
-            # Prepare connection options
-            connect_options: dict[str, Any] = {
-                "host": self.host,
-                "port": self.port,
-                "username": self.user,
-                "known_hosts": None,  # Don't verify host keys (configurable)
-            }
-
-            # Add authentication
-            if self.private_key:
-                connect_options["client_keys"] = [str(self.private_key)]
-            elif self.password:
-                connect_options["password"] = self.password
-            else:
-                # Try agent or default keys
-                pass
-
-            logger.debug(f"Connecting to {self.user}@{self.host}:{self.port}")
-
-            conn = await asyncssh.connect(**connect_options)
-
-            logger.info(f"SSH connection established to {self.host}")
-
-            return conn
-
-        except asyncssh.Error as e:
-            raise ProxmoxConnectionError(
-                f"SSH connection failed: {e}",
-                host=self.host,
-                port=self.port,
+            conn = await asyncssh.connect(**self._connect_options())
+        except asyncssh.PermissionDenied as e:
+            raise AuthenticationError(
+                f"SSH authentication failed: {e}", auth_method="ssh", username=self.user
             ) from e
-        except Exception as e:
+        except asyncssh.HostKeyNotVerifiable as e:
+            raise SSHError(
+                f"{e}. Add the key of the host to the known_hosts file "
+                "(ssh-keyscan), or pass verify_host_key=False to accept any host",
+                host=self.host,
+            ) from e
+        except (OSError, asyncssh.Error, asyncio.TimeoutError) as e:
             raise ProxmoxConnectionError(
-                f"Unexpected error during SSH connection: {e}",
+                f"SSH connection failed: {e or type(e).__name__}",
                 host=self.host,
                 port=self.port,
             ) from e
 
-    @retry_async(max_attempts=3, initial_delay=1.0)
-    async def request(
-        self,
-        method: str,
-        url: str,
-        *,
-        params: dict[str, Any] | None = None,
-        data: dict[str, Any] | None = None,
-        **kwargs: Any,
-    ) -> AsyncResponse:
+        logger.info(f"SSH connection established to {self.host}")
+        return conn
+
+    async def _exec(self, cmd: list[str], *, read_only: bool = False) -> tuple[str, str, int]:
         """
-        Execute SSH command with retry.
+        Run a command on the remote host.
 
         Args:
-            method: HTTP method
-            url: API path
-            params: Query parameters
-            data: Request data
-            **kwargs: Additional options
+            cmd: Program and arguments, not quoted
+            read_only: True if running the command twice is harmless
 
         Returns:
-            AsyncResponse object
+            (standard output, standard error, exit code)
 
         Raises:
             SSHError: If command execution fails
         """
-        if self._closed:
-            raise SSHError("Session is closed")
+        # The remote shell parses the command: every argument has to be quoted
+        command = shell_join(cmd)
 
-        # Map HTTP method to pvesh command
-        method_map = {
-            "POST": "create",
-            "PUT": "set",
-            "GET": "get",
-            "DELETE": "delete",
-        }
+        async def run() -> asyncssh.SSHCompletedProcess:
+            async with self._pool.connection(self._pool_key, self._create_connection) as conn:
+                result = await asyncio.wait_for(
+                    conn.run(command, check=False, encoding="utf-8", errors="replace"),
+                    timeout=self.timeout,
+                )
+                if result.exit_status is None:
+                    cause = f"signal {result.exit_signal[0]}" if result.exit_signal else "no status"
+                    raise asyncssh.ConnectionLost(f"the command was interrupted ({cause})")
+                return result
 
-        cmd_name = method_map.get(method, "get")
-
-        # Build command
-        service_cmd = f"{self.service.lower()}sh"
-        cmd_parts = [service_cmd, cmd_name, url]
-
-        # Add CLI options
-        cmd_parts.extend(self.cli_additional_options)
-
-        # Add parameters/data
-        request_data = data or params or {}
-        for key, value in request_data.items():
-            if value is not None:
-                cmd_parts.extend([f"-{key}", str(value)])
-
-        cmd = " ".join(cmd_parts)
-
-        logger.debug(f"Executing SSH command: {cmd}")
-
-        # Get connection from pool
-        pool_key = f"{self.host}:{self.port}:{self.user}"
-
-        conn = await self._pool.acquire(
-            pool_key,
-            self._create_connection,
-        )
+        def can_retry(error: Exception) -> bool:
+            # In both cases, the command never started
+            if isinstance(error, (ProxmoxConnectionError, asyncssh.ChannelOpenError)):
+                return True
+            return read_only and isinstance(error, (asyncssh.Error, ConnectionResetError))
 
         try:
-            # Execute command
-            result = await asyncio.wait_for(
-                conn.run(cmd, check=False),
-                timeout=self.timeout,
-            )
-
-            exit_code = result.exit_status or 0
-
-            # Determine status code
-            if exit_code == 0:
-                status_code = 200
-            else:
-                status_code = 500
-
-            # Get output
-            stdout = result.stdout or ""
-            stderr = result.stderr or ""
-
-            if exit_code != 0:
-                logger.warning(
-                    f"SSH command failed (exit {exit_code}): {stderr}"
-                )
-
-                # Mark connection as unhealthy if error
-                await self._pool.mark_unhealthy(pool_key, conn)
-
-                raise SSHError(
-                    f"Command failed: {stderr or 'Unknown error'}",
-                    host=self.host,
-                    exit_code=exit_code,
-                    stderr=stderr,
-                )
-
-            # Release connection back to pool
-            await self._pool.release(pool_key, conn)
-
-            return AsyncResponse(
-                status_code=status_code,
-                content=stdout.encode("utf-8"),
-                text=stdout,
-                exit_code=exit_code,
-            )
-
-        except asyncio.TimeoutError:
-            # Mark connection as unhealthy on timeout
-            await self._pool.mark_unhealthy(pool_key, conn)
-
+            result = await retry_call(run, can_retry=can_retry, strategy=RETRY_STRATEGY)
+        except asyncio.TimeoutError as e:
             raise SSHError(
-                f"Command timeout after {self.timeout}s",
+                f"No answer after {self.timeout}s, the command may still be running",
                 host=self.host,
-                exit_code=-1,
-                stderr="Timeout",
-            )
-
-        except SSHError:
-            raise
-
-        except Exception as e:
-            # Mark connection as unhealthy on error
-            await self._pool.mark_unhealthy(pool_key, conn)
-
-            raise SSHError(
-                f"Failed to execute SSH command: {e}",
-                host=self.host,
-                exit_code=-1,
             ) from e
+        except (asyncssh.Error, OSError) as e:
+            raise SSHError(f"Failed to execute SSH command: {e}", host=self.host) from e
+
+        return str(result.stdout or ""), str(result.stderr or ""), result.exit_status or 0
+
+    async def upload_file_obj(self, file_obj: io.IOBase, remote_path: str) -> None:
+        """
+        Copy a file object to the remote host with SFTP.
+
+        Args:
+            file_obj: File object opened in binary mode
+            remote_path: Path of the file to create
+        """
+        attrs = asyncssh.SFTPAttrs(permissions=0o600)
+
+        try:
+            async with (
+                self._pool.connection(self._pool_key, self._create_connection) as conn,
+                conn.start_sftp_client() as sftp,
+                sftp.open(remote_path, "wb", attrs) as remote_file,
+            ):
+                while chunk := await asyncio.to_thread(file_obj.read, UPLOAD_CHUNK_SIZE):
+                    await remote_file.write(chunk)
+        except (asyncssh.Error, OSError) as e:
+            raise SSHError(f"Failed to copy the file: {e}", host=self.host) from e
 
     async def close(self) -> None:
         """Close session and pool."""
         if self._closed:
             return
 
-        self._closed = True
+        await super().close()
 
         # Close pool if we own it
         if self._own_pool:
@@ -306,12 +250,14 @@ class SSHSession:
         logger.info(f"SSH session closed for {self.host}")
 
 
-class Backend:
+class Backend(CommandBaseBackend):
     """
     Async SSH backend for Proxmox API.
 
     Provides SSH connectivity to remote Proxmox hosts with connection pooling.
     """
+
+    name = "ssh"
 
     def __init__(
         self,
@@ -319,11 +265,8 @@ class Backend:
         *,
         port: int = 22,
         user: str = "root",
-        password: str | None = None,
-        private_key: str | None = None,
         service: str = "PVE",
-        timeout: float = 30.0,
-        **kwargs: Any,
+        **options: Any,
     ) -> None:
         """
         Initialize SSH backend.
@@ -332,82 +275,20 @@ class Backend:
             host: SSH host
             port: SSH port
             user: SSH username
-            password: SSH password
-            private_key: Path to private key
-            service: Service type (PVE, PMG, PBS)
-            timeout: Command timeout
-            **kwargs: Additional options
+            service: Service type (PVE, PMG)
+            **options: Other options of SSHSession (password, private_key, passphrase,
+                config_file, known_hosts, verify_host_key, forward_ssh_agent, sudo,
+                timeout)
         """
-        # Validate service
-        if service not in SERVICES:
-            raise ConfigurationError(
-                f"Unknown service: {service}",
-                option="service",
-                value=service,
-            )
-
-        # Check backend support
-        if "ssh" not in SERVICES[service]["supported_backends"]:
-            raise ConfigurationError(
-                f"{service} does not support SSH backend",
-                option="backend",
-                value="ssh",
-            )
-
-        self.host = host
-        self.port = port
-        self.user = user
-        self.service = service
-        self.target = f"{user}@{host}:{port}"
-
-        # Create connection pool
-        self._pool = ConnectionPool[asyncssh.SSHClientConnection](
-            max_connections=20,
-            max_keepalive=10,
-            keepalive_timeout=300.0,
+        self.check_service(service)
+        super().__init__(
+            SSHSession(host, port=port, user=user, service=service, **options),
+            target=f"{user}@{host}:{port}",
         )
-
-        # Create session
-        self._session = SSHSession(
-            host=host,
-            port=port,
-            user=user,
-            password=password,
-            private_key=private_key,
-            service=service,
-            timeout=timeout,
-            connection_pool=self._pool,
-        )
-
-        # Create serializer
-        self._serializer = get_serializer("ssh")
-
-        # Base URL
-        self.base_url = f"/api2/json"
-
-        logger.info(f"Initialized SSH backend for {self.target} ({service})")
 
     async def initialize(self) -> None:
         """Initialize backend."""
         await self._session.initialize()
-        logger.debug(f"SSH backend initialized for {self.target}")
-
-    def get_session(self) -> SSHSession:
-        """Get session object."""
-        return self._session
-
-    def get_base_url(self) -> str:
-        """Get base URL."""
-        return self.base_url
-
-    def get_serializer(self) -> Any:
-        """Get JSON serializer."""
-        return self._serializer
-
-    async def close(self) -> None:
-        """Close backend."""
-        await self._session.close()
-        logger.info(f"SSH backend closed for {self.target}")
 
 
 __all__ = ["Backend", "SSHSession"]

@@ -1,61 +1,54 @@
-__author__ = "John Hollowell"
-__copyright__ = "(c) John Hollowell 2022"
-__license__ = "MIT"
+import asyncio
+import io
+import sys
+import time
 
-import tempfile
+import pytest
 
 from proxmoxer.backends import local
-
-# pylint: disable=no-self-use
-
-
-class TestLocalBackend:
-    def test_init(self):
-        back = local.Backend()
-
-        assert isinstance(back.session, local.LocalSession)
-        assert back.target == "localhost"
+from proxmoxer.exceptions import SSHError
 
 
-class TestLocalSession:
-    _session = local.LocalSession()
+def python(code):
+    return [sys.executable, "-c", code]
 
-    def test_upload_file_obj(self):
-        size = 100
 
-        with tempfile.NamedTemporaryFile("w+b") as f_obj, tempfile.NamedTemporaryFile(
-            "rb"
-        ) as dest_obj:
-            f_obj.write(b"a" * size)
-            f_obj.seek(0)
-            self._session.upload_file_obj(f_obj, dest_obj.name)
+class TestExec:
+    async def test_result(self):
+        code = "import sys; print('out é'.encode().decode(), end=''); sys.stderr.write('err'); sys.exit(3)"
+        cmd = [sys.executable, "-X", "utf8", "-c", code]
+        assert await local.LocalSession()._exec(cmd) == ("out é", "err", 3)
 
-            # reset file cursor to start of file after copy
-            f_obj.seek(0)
+    async def test_arguments_are_not_interpreted(self):
+        cmd = [*python("import sys; print(sys.argv[1], end='')"), "a; echo $HOME `id` 'b'"]
+        assert (await local.LocalSession()._exec(cmd))[0] == "a; echo $HOME `id` 'b'"
 
-            assert f_obj.read() == dest_obj.read()
+    async def test_unknown_command(self):
+        with pytest.raises(SSHError, match="only works on a Proxmox host"):
+            await local.LocalSession()._exec(["pvesh-does-not-exist"])
 
-    def test_upload_file_obj_end(self):
-        size = 100
+    async def test_timeout_stops_the_command(self, tmp_path):
+        mark = tmp_path / "mark"
+        cmd = python(f"import time; time.sleep(1); open({str(mark)!r}, 'w')")
+        start = time.monotonic()
 
-        with tempfile.NamedTemporaryFile("w+b") as f_obj, tempfile.NamedTemporaryFile(
-            "rb"
-        ) as dest_obj:
-            f_obj.write(b"a" * size)
-            # do not seek to start of file before copy
-            self._session.upload_file_obj(f_obj, dest_obj.name)
+        with pytest.raises(SSHError, match=r"0\.3s"):
+            await local.LocalSession(timeout=0.3)._exec(cmd)
 
-            assert b"" == dest_obj.read()
+        assert time.monotonic() - start < 1
+        await asyncio.sleep(1)
+        assert not mark.exists()
 
-    def test_exec(self):
-        cmd = [
-            "python3",
-            "-c",
-            'import sys; sys.stdout.write("stdout content"); sys.stderr.write("stderr content")',
-        ]
 
-        stdout, stderr, exit_code = self._session._exec(cmd)
+class TestUpload:
+    async def test_copy(self, tmp_path):
+        dest = tmp_path / "file"
+        await local.LocalSession().upload_file_obj(io.BytesIO(b"a\r\nb\n" * 1000), str(dest))
+        assert dest.read_bytes() == b"a\r\nb\n" * 1000
 
-        assert stdout == "stdout content"
-        assert stderr == "stderr content"
-        assert exit_code == 0
+    async def test_existing_file_is_refused(self, tmp_path):
+        dest = tmp_path / "file"
+        dest.write_bytes(b"other")
+        with pytest.raises(SSHError):
+            await local.LocalSession().upload_file_obj(io.BytesIO(b"x"), str(dest))
+        assert dest.read_bytes() == b"other"
